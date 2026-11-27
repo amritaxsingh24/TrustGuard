@@ -1,5 +1,6 @@
 package com.trustguard.config;
 
+import com.trustguard.audit.AuditIntegrityState;
 import com.trustguard.audit.AuditLogService;
 import com.trustguard.crypto.PostQuantumCryptoService;
 import com.trustguard.crypto.ProtectedKeyStore;
@@ -11,6 +12,7 @@ import com.trustguard.entity.ResourceEntity;
 import com.trustguard.entity.RolePermissionEntity;
 import com.trustguard.entity.SimulatedNodeEntity;
 import com.trustguard.entity.UserEntity;
+import com.trustguard.recovery.SecurityStateCoordinator;
 import com.trustguard.repository.DeviceRepository;
 import com.trustguard.repository.KeyVersionRepository;
 import com.trustguard.repository.NodeKeyAcknowledgementRepository;
@@ -18,15 +20,16 @@ import com.trustguard.repository.ResourceRepository;
 import com.trustguard.repository.RolePermissionRepository;
 import com.trustguard.repository.SimulatedNodeRepository;
 import com.trustguard.repository.UserRepository;
+import com.trustguard.service.SecurityPersistenceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -54,6 +57,8 @@ public class DataInitializer implements ApplicationRunner {
     private final AuditLogService auditLogService;
     private final DetectionOrchestrationService detectionService;
     private final Environment environment;
+    private final SecurityPersistenceService persistenceService;
+    private final SecurityStateCoordinator coordinator;
     private final boolean seedEnabled;
     private final String demoPassword;
 
@@ -71,6 +76,33 @@ public class DataInitializer implements ApplicationRunner {
             AuditLogService auditLogService,
             DetectionOrchestrationService detectionService,
             Environment environment,
+            boolean seedEnabled,
+            String demoPassword
+    ) {
+        this(
+                userRepository, deviceRepository, keyVersionRepository, nodeRepository, ackRepository,
+                resourceRepository, rolePermissionRepository, passwordEncoder, cryptoService, keyStore,
+                auditLogService, detectionService, environment, null, null, seedEnabled, demoPassword
+        );
+    }
+
+    @Autowired
+    public DataInitializer(
+            UserRepository userRepository,
+            DeviceRepository deviceRepository,
+            KeyVersionRepository keyVersionRepository,
+            SimulatedNodeRepository nodeRepository,
+            NodeKeyAcknowledgementRepository ackRepository,
+            ResourceRepository resourceRepository,
+            RolePermissionRepository rolePermissionRepository,
+            PasswordEncoder passwordEncoder,
+            PostQuantumCryptoService cryptoService,
+            ProtectedKeyStore keyStore,
+            AuditLogService auditLogService,
+            DetectionOrchestrationService detectionService,
+            Environment environment,
+            SecurityPersistenceService persistenceService,
+            SecurityStateCoordinator coordinator,
             @Value("${trustguard.demo.seed-enabled:true}") boolean seedEnabled,
             @Value("${trustguard.demo.password:${TRUSTGUARD_DEMO_PASSWORD:}}") String demoPassword
     ) {
@@ -87,6 +119,8 @@ public class DataInitializer implements ApplicationRunner {
         this.auditLogService = auditLogService;
         this.detectionService = detectionService;
         this.environment = environment;
+        this.persistenceService = persistenceService;
+        this.coordinator = coordinator;
         this.seedEnabled = seedEnabled;
         this.demoPassword = demoPassword;
     }
@@ -104,11 +138,34 @@ public class DataInitializer implements ApplicationRunner {
     }
 
     @Override
-    @Transactional
     public void run(ApplicationArguments args) {
+        Runnable body = () -> seedIfEmpty();
+        if (coordinator != null && persistenceService != null) {
+            coordinator.runWithWriteLock(() -> persistenceService.inTransaction(() -> {
+                body.run();
+                return null;
+            }));
+        } else if (persistenceService != null) {
+            persistenceService.inTransaction(() -> {
+                body.run();
+                return null;
+            });
+        } else {
+            body.run();
+        }
+    }
+
+    private void seedIfEmpty() {
         validateStartupConfiguration();
         if (!seedEnabled || userRepository.count() > 0) {
             return;
+        }
+        if (auditLogService != null) {
+            AuditIntegrityState auditState = auditLogService.getIntegrityState();
+            if (auditState != AuditIntegrityState.HEALTHY) {
+                log.warn("Skipping initial database/keystore seeding because audit integrity state is {}", auditState);
+                return;
+            }
         }
 
         String rawPassword = resolveEffectiveSeedPassword();

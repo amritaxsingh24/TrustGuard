@@ -29,6 +29,18 @@ public class BackupRecordEntity {
     @Column(name = "hmac_sha256", length = 64)
     private String hmacSha256;
 
+    @Column(name = "auth_mode", length = 32)
+    private String authMode;
+
+    @Column(name = "auth_key_id", length = 32)
+    private String authKeyId;
+
+    @Column(name = "keystore_backup_file", length = 160)
+    private String keystoreBackupFile;
+
+    @Column(name = "keystore_backup_sha256", length = 64)
+    private String keystoreBackupSha256;
+
     @Column(name = "verification_status", nullable = false, length = 32)
     private String verificationStatus;
 
@@ -65,6 +77,14 @@ public class BackupRecordEntity {
     public void setChecksumSha256(String checksumSha256) { this.checksumSha256 = checksumSha256; }
     public String getHmacSha256() { return hmacSha256; }
     public void setHmacSha256(String hmacSha256) { this.hmacSha256 = hmacSha256; }
+    public String getAuthMode() { return authMode; }
+    public void setAuthMode(String authMode) { this.authMode = authMode; }
+    public String getAuthKeyId() { return authKeyId; }
+    public void setAuthKeyId(String authKeyId) { this.authKeyId = authKeyId; }
+    public String getKeystoreBackupFile() { return keystoreBackupFile; }
+    public void setKeystoreBackupFile(String keystoreBackupFile) { this.keystoreBackupFile = keystoreBackupFile; }
+    public String getKeystoreBackupSha256() { return keystoreBackupSha256; }
+    public void setKeystoreBackupSha256(String keystoreBackupSha256) { this.keystoreBackupSha256 = keystoreBackupSha256; }
     public String getVerificationStatus() { return verificationStatus; }
     public void setVerificationStatus(String verificationStatus) { this.verificationStatus = verificationStatus; }
     public String getRestoreStatus() { return restoreStatus; }

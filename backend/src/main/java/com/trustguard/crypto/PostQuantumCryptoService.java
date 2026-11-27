@@ -151,6 +151,29 @@ public class PostQuantumCryptoService {
         return extractor.extractSecret(ciphertext);
     }
 
+    /**
+     * Parses an ML-KEM-768 private key and verifies cryptographic keypair correspondence against
+     * its associated public encapsulation key using an encapsulate/decapsulate round-trip.
+     */
+    public void validateMlKem768KeyPair(byte[] rawPublicKey, byte[] rawPrivateKey) {
+        validateMlKem768PublicKey(rawPublicKey);
+        if (rawPrivateKey == null || rawPrivateKey.length != ML_KEM_768_PRIVATE_KEY_BYTES) {
+            throw new IllegalArgumentException(
+                    "Invalid ML-KEM-768 raw private key length: expected " + ML_KEM_768_PRIVATE_KEY_BYTES + " bytes"
+            );
+        }
+        KemEncapsulation encap = encapsulateMlKem768(rawPublicKey);
+        byte[] decapsulated = null;
+        try {
+            decapsulated = decapsulateMlKem768(rawPrivateKey, encap.ciphertext());
+            if (!java.security.MessageDigest.isEqual(encap.sharedSecret(), decapsulated)) {
+                throw new IllegalArgumentException("ML-KEM-768 private key does not match associated public key");
+            }
+        } finally {
+            zeroize(encap.sharedSecret(), decapsulated);
+        }
+    }
+
     public RawKeyPair generateMlDsa65KeyPair() {
         MLDSAKeyPairGenerator generator = new MLDSAKeyPairGenerator();
         generator.init(new MLDSAKeyGenerationParameters(secureRandom, MLDSAParameters.ml_dsa_65));
@@ -187,6 +210,26 @@ public class PostQuantumCryptoService {
             return verifier.verifySignature(signature);
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /**
+     * Parses an ML-DSA-65 private key and verifies signature correspondence against
+     * its associated public verification key.
+     */
+    public void validateMlDsa65KeyPair(byte[] rawPublicKey, byte[] rawPrivateKey) {
+        if (!isValidMlDsa65PublicKey(rawPublicKey)) {
+            throw new IllegalArgumentException("Invalid ML-DSA-65 public key");
+        }
+        if (rawPrivateKey == null || rawPrivateKey.length != ML_DSA_65_PRIVATE_KEY_BYTES) {
+            throw new IllegalArgumentException(
+                    "Invalid ML-DSA-65 raw private key length: expected " + ML_DSA_65_PRIVATE_KEY_BYTES + " bytes"
+            );
+        }
+        byte[] challenge = "trustguard-mldsa65-keypair-validation-v1".getBytes(StandardCharsets.UTF_8);
+        byte[] signature = signMlDsa65(rawPrivateKey, challenge);
+        if (!verifyMlDsa65(rawPublicKey, challenge, signature)) {
+            throw new IllegalArgumentException("ML-DSA-65 private key does not match associated public key");
         }
     }
 

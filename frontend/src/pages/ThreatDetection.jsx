@@ -5,6 +5,7 @@ import StatCard from '../components/StatCard';
 import AlertCard from '../components/AlertCard';
 import DataTable from '../components/DataTable';
 import StatusBadge, { DotStatus } from '../components/StatusBadge';
+import EmptyState from '../components/EmptyState';
 import LoadingState from '../components/LoadingState';
 import { formatUtcIso } from '../dateUtils';
 
@@ -72,13 +73,18 @@ export default function ThreatDetection({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Threat Detection & Alerts</h2>
+        <div>
+          <h2 className="page-subheader-title">Threat Detection &amp; Alerts</h2>
+          <p className="page-subheader-subtitle">
+            Rule-based threat evaluation, severity-triaged alerts, and clock-corrected event timelines.
+          </p>
+        </div>
         {isAdmin ? (
           <button type="button" className="btn btn-primary" disabled={running} onClick={runAndLoad}>
             {running ? 'Evaluating...' : 'Re-run Evaluation'}
           </button>
         ) : (
-          <StatusBadge value="ADMIN ONLY EVAL" />
+          <StatusBadge status="ADMIN ONLY EVAL" />
         )}
       </div>
 
@@ -94,6 +100,15 @@ export default function ThreatDetection({ session }) {
       )}
 
       <div className="card section-gap">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Security Alerts</h2>
+            <p className="card-subtitle">Filter detected anomalies by severity or search across actors, rules, and correlation IDs.</p>
+          </div>
+          <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+            {filteredAlerts.length} alert(s)
+          </span>
+        </div>
         <div className="table-toolbar">
           <div className="mint-tabs" role="tablist">
             {['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'].map((sev) => (
@@ -107,7 +122,7 @@ export default function ThreatDetection({ session }) {
               </button>
             ))}
           </div>
-          <div className="flex-row">
+          <div className="threat-toolbar-controls">
             <div className="table-search">
               <input
                 type="text"
@@ -115,19 +130,19 @@ export default function ThreatDetection({ session }) {
                 value={alertQuery}
                 onChange={(e) => setAlertQuery(e.target.value)}
               />
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6b7280" strokeWidth="2">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ color: 'var(--warm-taupe)', flexShrink: 0 }}>
                 <circle cx="11" cy="11" r="8" />
                 <path d="M21 21l-4.35-4.35" />
               </svg>
             </div>
-            <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-              {filteredAlerts.length} alert(s)
-            </span>
           </div>
         </div>
 
         {filteredAlerts.length === 0 ? (
-          <div className="empty-state">No alerts match the current severity or search filter.</div>
+          <EmptyState
+            title="No matching alerts"
+            message="No alerts match the current severity or search filter."
+          />
         ) : (
           filteredAlerts.map((alert) => (
             <AlertCard key={alert.alertUid} alert={alert} />
@@ -153,7 +168,7 @@ export default function ThreatDetection({ session }) {
             { key: 'edge', header: 'Service Edge', render: (r) => <span className="mono">{r.sourceService} → {r.targetService} ({r.action})</span> },
             { key: 'outcome', header: 'Outcome', render: (r) => <DotStatus label={r.outcome} tone={r.outcome === 'deny' ? 'red' : 'green'} /> },
             { key: 'rawEventTimeUtc', header: 'Raw Time', render: (r) => <span className="mono">{formatUtcIso(r.rawEventTimeUtc)}</span> },
-            { key: 'sourceClockOffsetMs', header: 'Offset', render: (r) => `${r.sourceClockOffsetMs} ms` },
+            { key: 'sourceClockOffsetMs', header: 'Offset', render: (r) => <span className="mono">{r.sourceClockOffsetMs} ms</span> },
             { key: 'correctedEventTimeUtc', header: 'Corrected Time', render: (r) => <span className="mono">{formatUtcIso(r.correctedEventTimeUtc)}</span> },
             {
               key: 'outOfOrderArrival',

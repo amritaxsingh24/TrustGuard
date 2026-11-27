@@ -56,6 +56,7 @@ public class DetectionOrchestrationService {
 
     @Transactional
     public DetectionEvaluationResponse evaluatePracticeDataset() {
+        auditLogService.ensureIntegrityHealthy();
         List<PracticeEvent> events = datasetLoader.loadEvents();
         List<ApprovalChange> approvals = datasetLoader.loadApprovals();
 

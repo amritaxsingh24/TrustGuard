@@ -107,7 +107,12 @@ export default function Recovery({ session }) {
     return (
       <div>
         <div className="page-subheader">
-          <h2 className="page-subheader-title">Backup &amp; Recovery</h2>
+          <div>
+            <h2 className="page-subheader-title">Backup &amp; Recovery</h2>
+            <p className="page-subheader-subtitle">
+              Checksum-verified encrypted snapshots, integrity testing, and monotonic crash-safe restore.
+            </p>
+          </div>
         </div>
         <div className="banner banner-info">
           Administrator role required to inspect, verify, or restore encrypted backup snapshots.
@@ -131,7 +136,12 @@ export default function Recovery({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Backup &amp; Recovery</h2>
+        <div>
+          <h2 className="page-subheader-title">Backup &amp; Recovery</h2>
+          <p className="page-subheader-subtitle">
+            Checksum-verified encrypted snapshots, integrity testing, and monotonic crash-safe restore.
+          </p>
+        </div>
         <div className="flex-row">
           <button type="button" className="btn btn-primary" disabled={!isAdmin || busy} onClick={handleCreate}>
             + Create Verified Backup
@@ -234,7 +244,7 @@ export default function Recovery({ session }) {
               key: 'actions',
               header: 'Actions',
               render: (b) => (
-                <div className="flex-row">
+                <div className="recovery-row-actions">
                   <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => handleVerify(b)}>
                     Verify
                   </button>

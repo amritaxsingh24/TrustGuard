@@ -42,15 +42,19 @@ export default function LoginModal({ open, onClose, onAuthenticated, standalone 
 
   const formContent = (
     <>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
-        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z" fill="#3fa66c" />
-          <path d="M9 12.2L11 14.2L15.5 9.7" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
+        <span className="posture-3d-emblem" style={{ width: '40px', height: '40px' }} aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z" fill="#92702F" />
+            <path d="M9 12.2L11 14.2L15.5 9.7" stroke="#F0EFE8" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
         <div>
-          <h2 style={{ margin: 0, fontSize: '18px' }}>TRUSTGUARD Sign In</h2>
+          <h2 style={{ margin: 0, fontSize: '18px', fontFamily: 'var(--font-display)', color: 'var(--forest-deep)' }}>
+            TRUSTGUARD Sign In
+          </h2>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            Identity & Security Operations Console
+            Identity &amp; Security Operations Console
           </div>
         </div>
       </div>

@@ -4,6 +4,7 @@ import { api, clearSession, getSavedSession, resolveRuntimeMode } from './api';
 import Sidebar from './components/Sidebar';
 import Navbar from './components/Navbar';
 import LoginModal from './components/LoginModal';
+import LandingPage from './pages/LandingPage';
 import Dashboard from './pages/Dashboard';
 import Devices from './pages/Devices';
 import KeyManagement from './pages/KeyManagement';
@@ -29,7 +30,13 @@ const PAGE_TITLES = {
 function AppShell() {
   const location = useLocation();
   const [session, setSession] = useState(() => getSavedSession());
+  const [showLanding, setShowLanding] = useState(true);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     const onUnauth = () => setSession(null);
@@ -50,7 +57,9 @@ function AppShell() {
   }, []);
 
   if (!session) {
-    return (
+    return showLanding ? (
+      <LandingPage onSignIn={() => setShowLanding(false)} />
+    ) : (
       <LoginModal
         standalone
         open
@@ -73,12 +82,26 @@ function AppShell() {
 
   return (
     <div className="app-shell">
-      <Sidebar session={session} onOpenLogin={() => setLoginOpen(true)} onLogout={handleLogout} />
+      {mobileNavOpen && (
+        <div
+          className="mobile-nav-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+      <Sidebar
+        session={session}
+        onOpenLogin={() => setLoginOpen(true)}
+        onLogout={handleLogout}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
       <div className="main-column">
         <Navbar
           title={title}
           session={session}
           onOpenLogin={() => setLoginOpen(true)}
+          onToggleMobileNav={() => setMobileNavOpen((v) => !v)}
         />
         <main className="page-content">
           <Routes>

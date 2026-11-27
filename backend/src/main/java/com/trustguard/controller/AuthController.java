@@ -66,7 +66,7 @@ public class AuthController {
         try {
             authRateLimiter.checkAllowed(trimmedUsername, clientIp);
         } catch (RateLimitExceededException ex) {
-            auditLogService.appendEvent(
+            auditLogService.appendAuthEventBestEffort(
                     trimmedUsername.isEmpty() ? "anonymous" : trimmedUsername,
                     "AUTH_RATE_LIMITED",
                     "identity",
@@ -88,7 +88,7 @@ public class AuthController {
         UserEntity user = userRepository.findByUsername(trimmedUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         JwtService.TokenResult token = jwtService.generateToken(user.getUsername(), user.getRole(), user.getTokenVersion());
-        auditLogService.appendEvent(
+        auditLogService.appendAuthEventBestEffort(
                 user.getUsername(),
                 "AUTH_SIGN_IN",
                 "identity",
@@ -113,7 +113,7 @@ public class AuthController {
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         user.setTokenVersion(user.getTokenVersion() + 1L);
         userRepository.save(user);
-        auditLogService.appendEvent(
+        auditLogService.appendAuthEventBestEffort(
                 username,
                 "AUTH_SIGN_OUT",
                 "identity",

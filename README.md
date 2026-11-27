@@ -126,6 +126,17 @@ mvn spring-boot:run -Dspring-boot.run.profiles=local
 
 Backend runs on `http://localhost:8080`. Defaults include a `60 s` key rotation grace period (`trustguard.demo.default-grace-seconds: 60`) and `±30,000 ms` (`±30 s`) detector clock-offset plausibility bounds.
 
+### Out-of-Band Operator Recovery Procedure (`FAILED_LOCKED`)
+
+By design, whenever startup crash reconciliation or an interrupted backup restore enters `FAILED_LOCKED`, `StartupRecoveryGateFilter` blocks **all** HTTP requests (including CORS preflight, `/api/v1/auth/login`, and `/api/v1/backups/{id}/restore`) with `HTTP 503 RECOVERY_FAILED_LOCKED`, and subsequent restarts also fail closed while any `FAILED_LOCKED` journal remains on disk. There is intentionally **no HTTP unlock or bypass endpoint**. Safe out-of-band operator recovery requires host, keystore-secret, and database access:
+
+1. **Quiesce & Preserve Evidence:** Stop the backend process cleanly without deleting files under the keystore directory, `./data/recovery/` (`.keystore.pre`, `.keystore.staged`, `*.journal.json`), `./data/backups/` (`*.keystore.enc`), or the database (`restore_commit_markers`, `audit_logs`).
+2. **Determine Commit State:** Inspect `<restoreId>.journal.json` (`state`, `backupId`, `prePresent`, `preSha256`, `stagedSha256`, `failureReason`) and query `SELECT restore_id, backup_id, staged_sha256, committed_at FROM restore_commit_markers WHERE restore_id = '<restoreId>';`. Verify that `TRUSTGUARD_KEYSTORE_MASTER_KEY` (or `.kek`) and `TRUSTGUARD_BACKUP_AUTH_KEY` / `TRUSTGUARD_BACKUP_VERIFY_KEYS` are available.
+3. **Reconcile Keystore Deterministically:**
+   - **If `restore_commit_markers` contains a matching `(restore_id, staged_sha256)` row** (database committed forward): verify the SHA-256 of `<restoreId>.keystore.staged` (or the live keystore if already published) equals `stagedSha256`, then atomically place that verified file at `TRUSTGUARD_KEYSTORE_PATH` with `0600` permissions.
+   - **If no matching commit marker exists** (database did not commit): if `prePresent=true`, verify `<restoreId>.keystore.pre` matches `preSha256` and atomically restore it (`0600`) to `TRUSTGUARD_KEYSTORE_PATH`; if `prePresent=false`, remove the uncommitted file at `TRUSTGUARD_KEYSTORE_PATH`.
+4. **Clear Journal & Restart Under Startup Reconciliation:** Move the resolved `<restoreId>.*` files from `recovery/` into an offline incident archive directory, start the backend (so `StartupRecoveryLifecycle` verifies keystore integrity, reconciles orphaned `eph-*` keys, and loads `JwtService` cleanly before opening HTTP), and—if the database rollback left partial state requiring re-application—run `POST /api/v1/backups/{id}/restore` using an authenticated `ADMIN` session once healthy.
+
 ---
 
 ## 4. Run the Frontend (React + Vite)

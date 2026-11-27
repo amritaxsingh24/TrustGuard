@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trustguard.crypto.ProtectedKeyStore;
 import com.trustguard.util.HashUtil;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -28,7 +29,7 @@ public class JwtService {
     private final long expirationSeconds;
     private final Environment environment;
     private final ObjectMapper mapper = new ObjectMapper();
-    private byte[] hmacKey;
+    private volatile byte[] hmacKey;
 
     public JwtService(
             ProtectedKeyStore keyStore,
@@ -43,17 +44,56 @@ public class JwtService {
     }
 
     @PostConstruct
-    public void init() {
+    public synchronized void init() {
+        clearHmacKey();
         if (!isDevOrTestProfile()) {
-            if (configuredSecret == null || configuredSecret.isBlank()
-                    || configuredSecret.getBytes(StandardCharsets.UTF_8).length < MIN_HMAC_SECRET_BYTES) {
+            if (!hasStrongConfiguredSecret()) {
                 throw new IllegalStateException(
                         "TRUSTGUARD_JWT_SECRET (trustguard.jwt.secret) must be configured with at least "
                                 + MIN_HMAC_SECRET_BYTES + " bytes outside local/test profiles"
                 );
             }
         }
+        // Only bind explicit configured secrets at bean construction; keystore-backed keys MUST wait
+        // until StartupRecoveryLifecycle finishes restore-journal reconciliation.
+        if (hasStrongConfiguredSecret()) {
+            this.hmacKey = configuredSecret.getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * Loads (or initializes if missing post-recovery) the active JWT HMAC signing key after
+     * startup crash recovery or runtime backup restoration has finalized the keystore on disk.
+     */
+    public synchronized void initializeOrReloadSigningKeyAfterRecovery() {
+        clearHmacKey();
+        if (hasStrongConfiguredSecret()) {
+            this.hmacKey = configuredSecret.getBytes(StandardCharsets.UTF_8);
+            return;
+        }
+        if (!isDevOrTestProfile()) {
+            throw new IllegalStateException(
+                    "TRUSTGUARD_JWT_SECRET (trustguard.jwt.secret) must be configured outside local/test profiles"
+            );
+        }
         this.hmacKey = keyStore.getOrCreateJwtSigningSecret(configuredSecret);
+    }
+
+    @PreDestroy
+    public synchronized void destroy() {
+        clearHmacKey();
+    }
+
+    private boolean hasStrongConfiguredSecret() {
+        return configuredSecret != null && !configuredSecret.isBlank()
+                && configuredSecret.getBytes(StandardCharsets.UTF_8).length >= MIN_HMAC_SECRET_BYTES;
+    }
+
+    private void clearHmacKey() {
+        if (this.hmacKey != null) {
+            Arrays.fill(this.hmacKey, (byte) 0);
+            this.hmacKey = null;
+        }
     }
 
     private boolean isDevOrTestProfile() {
@@ -74,7 +114,11 @@ public class JwtService {
         return generateToken(username, role, 0L);
     }
 
-    public TokenResult generateToken(String username, String role, long tokenVersion) {
+    public synchronized TokenResult generateToken(String username, String role, long tokenVersion) {
+        byte[] key = this.hmacKey;
+        if (key == null || key.length < MIN_HMAC_SECRET_BYTES) {
+            throw new IllegalStateException("JWT signing key is not initialized after recovery");
+        }
         Instant now = Instant.now();
         Instant exp = now.plusSeconds(expirationSeconds);
         try {
@@ -89,7 +133,7 @@ public class JwtService {
             String headerB64 = B64_URL_ENC.encodeToString(headerJson.getBytes(StandardCharsets.UTF_8));
             String payloadB64 = B64_URL_ENC.encodeToString(payloadJson.getBytes(StandardCharsets.UTF_8));
             String signingInput = headerB64 + "." + payloadB64;
-            String sigHex = HashUtil.hmacSha256Hex(hmacKey, signingInput.getBytes(StandardCharsets.UTF_8));
+            String sigHex = HashUtil.hmacSha256Hex(key, signingInput.getBytes(StandardCharsets.UTF_8));
             String sigB64 = B64_URL_ENC.encodeToString(sigHex.getBytes(StandardCharsets.UTF_8));
             return new TokenResult(signingInput + "." + sigB64, exp);
         } catch (Exception e) {
@@ -97,12 +141,13 @@ public class JwtService {
         }
     }
 
-    public int getSigningKeyBits() {
+    public synchronized int getSigningKeyBits() {
         return hmacKey != null ? hmacKey.length * 8 : 0;
     }
 
-    public Optional<VerifiedClaims> verifyToken(String token) {
-        if (token == null || token.isBlank()) {
+    public synchronized Optional<VerifiedClaims> verifyToken(String token) {
+        byte[] key = this.hmacKey;
+        if (token == null || token.isBlank() || key == null || key.length < MIN_HMAC_SECRET_BYTES) {
             return Optional.empty();
         }
         try {
@@ -123,7 +168,7 @@ public class JwtService {
             }
 
             String signingInput = parts[0] + "." + parts[1];
-            String expectedSigHex = HashUtil.hmacSha256Hex(hmacKey, signingInput.getBytes(StandardCharsets.UTF_8));
+            String expectedSigHex = HashUtil.hmacSha256Hex(key, signingInput.getBytes(StandardCharsets.UTF_8));
             String actualSigHex = new String(B64_URL_DEC.decode(parts[2]), StandardCharsets.UTF_8);
             if (!HashUtil.constantTimeEquals(expectedSigHex, actualSigHex)) {
                 return Optional.empty();

@@ -3,39 +3,42 @@ import StatusBadge from './StatusBadge';
 import { formatUtcIso } from '../dateUtils';
 
 export default function AlertCard({ alert }) {
+  const sev = String(alert.severity || '').toUpperCase();
+  const severityToneClass =
+    sev === 'CRITICAL' || sev === 'HIGH'
+      ? 'alert-card-danger'
+      : sev === 'MEDIUM'
+      ? 'alert-card-warning'
+      : 'alert-card-neutral';
+
   return (
-    <div className="card" style={{ marginBottom: '12px' }}>
-      <div className="flex-row" style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
-        <div className="flex-row">
+    <div className={`card alert-card ${severityToneClass}`}>
+      <div className="alert-card-header">
+        <div className="alert-card-badges">
           <StatusBadge status={alert.severity} />
           <StatusBadge status={alert.outcomeClassification} />
-          <strong className="mono">{alert.ruleName}</strong>
+          <strong className="mono alert-card-rule">{alert.ruleName}</strong>
         </div>
-        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+        <span className="mono alert-card-time">
           {alert.timestamp ? formatUtcIso(alert.timestamp) : ''}
         </span>
       </div>
-      <p style={{ margin: '0 0 8px', fontSize: '13.5px', lineHeight: 1.5 }}>{alert.explanation}</p>
-      <div className="flex-row" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-        <span>
+      <p className="alert-card-explanation">{alert.explanation}</p>
+      <div className="alert-card-meta">
+        <span className="alert-meta-item">
           <strong>Actor:</strong> <span className="mono">{alert.actor}</span>
         </span>
-        <span>·</span>
-        <span>
+        <span className="alert-meta-item">
           <strong>Path:</strong> <span className="mono">{alert.servicePath}</span>
         </span>
-        <span>·</span>
-        <span>
+        <span className="alert-meta-item">
           <strong>Events:</strong>{' '}
           <span className="mono">{Array.isArray(alert.eventIds) ? alert.eventIds.join(', ') : ''}</span>
         </span>
         {alert.correlationId && (
-          <>
-            <span>·</span>
-            <span>
-              <strong>Correlation:</strong> <span className="mono">{alert.correlationId}</span>
-            </span>
-          </>
+          <span className="alert-meta-item">
+            <strong>Correlation:</strong> <span className="mono">{alert.correlationId}</span>
+          </span>
         )}
       </div>
     </div>

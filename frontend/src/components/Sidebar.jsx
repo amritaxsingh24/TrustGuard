@@ -33,19 +33,33 @@ function MenuIcon({ path }) {
   );
 }
 
-export default function Sidebar({ session, onOpenLogin, onLogout }) {
+export default function Sidebar({ session, onLogout, mobileOpen = false, onCloseMobile }) {
   const groups = ['Main menu', 'Security', 'Admin'];
 
   return (
-    <aside className="sidebar" aria-label="Primary Navigation">
+    <aside className={`sidebar${mobileOpen ? ' mobile-open' : ''}`} aria-label="Primary Navigation">
       <div className="sidebar-top">
-        <NavLink to="/" className="sidebar-brand">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z" fill="#3fa66c" />
-            <path d="M9 12.2L11 14.2L15.5 9.7" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+        <NavLink to="/" className="sidebar-brand" onClick={onCloseMobile}>
+          <span className="brand-crest-3d" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z" fill="#92702F" />
+              <path d="M9 12.2L11 14.2L15.5 9.7" stroke="#F0EFE8" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
           <span className="sidebar-wordmark">TRUSTGUARD</span>
         </NavLink>
+        {onCloseMobile && (
+          <button
+            type="button"
+            className="icon-btn icon-btn-ghost sidebar-close-btn"
+            aria-label="Close navigation"
+            onClick={onCloseMobile}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        )}
       </div>
 
       <nav className="sidebar-nav">
@@ -62,6 +76,7 @@ export default function Sidebar({ session, onOpenLogin, onLogout }) {
                   key={m.to}
                   to={m.to}
                   end={m.to === '/'}
+                  onClick={onCloseMobile}
                   className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}
                 >
                   <MenuIcon path={m.to} />
@@ -80,7 +95,7 @@ export default function Sidebar({ session, onOpenLogin, onLogout }) {
           </div>
           <div className="sidebar-user-meta">
             <div className="sidebar-user-name">{session?.displayName || session?.username}</div>
-            <div className="sidebar-user-email">{session?.username}@trustguard.local</div>
+            <div className="sidebar-user-email">{session?.email || session?.role}</div>
           </div>
           <button
             type="button"
@@ -93,10 +108,6 @@ export default function Sidebar({ session, onOpenLogin, onLogout }) {
             </svg>
           </button>
         </div>
-
-        <button type="button" className="btn btn-secondary" style={{ width: '100%' }} onClick={onOpenLogin}>
-          Switch Account
-        </button>
       </div>
     </aside>
   );

@@ -94,7 +94,12 @@ export default function AccessMonitor({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Access Policy Monitor</h2>
+        <div>
+          <h2 className="page-subheader-title">Access Policy Monitor</h2>
+          <p className="page-subheader-subtitle">
+            Real-time policy evaluation, service-to-service authorization simulation, and decision telemetry.
+          </p>
+        </div>
         <div className="flex-row">
           <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => runSimulation()}>
             {submitting ? 'Evaluating...' : 'Evaluate Access'}
@@ -122,6 +127,10 @@ export default function AccessMonitor({ session }) {
               Evaluate device trust, resource ownership, key validity, and service-level authorization policies.
             </p>
           </div>
+        </div>
+
+        <div className="quick-scenarios-bar">
+          <span className="quick-scenarios-label">Quick Scenarios</span>
           <div className="flex-row">
             <button
               type="button"
@@ -197,7 +206,7 @@ export default function AccessMonitor({ session }) {
             runSimulation();
           }}
         >
-          <div className="form-grid" style={{ marginBottom: '12px' }}>
+          <div className="form-grid" style={{ marginBottom: '16px' }}>
             <div className="field">
               <label>Identity Mode</label>
               <select
@@ -286,16 +295,16 @@ export default function AccessMonitor({ session }) {
 
         {lastResult && (
           <div
-            className={`banner ${lastResult.decision === 'ALLOW' ? 'banner-success' : 'banner-danger'}`}
-            style={{ marginTop: '14px', marginBottom: 0 }}
+            className={`banner eval-result-banner ${lastResult.decision === 'ALLOW' ? 'banner-success' : 'banner-danger'}`}
           >
-            <div className="flex-row" style={{ justifyContent: 'space-between' }}>
-              <div>
-                <strong>Decision: {lastResult.decision}</strong> · {lastResult.reason}
+            <div className="eval-result-header">
+              <div className="flex-row">
+                <StatusBadge status={lastResult.decision} />
+                <span>{lastResult.reason}</span>
               </div>
               <span className="mono">{lastResult.requestId}</span>
             </div>
-            <div style={{ marginTop: '6px', fontSize: '12.5px' }}>
+            <div className="eval-result-body">
               {lastResult.decision === 'ALLOW'
                 ? `Protected Content: ${lastResult.body}`
                 : 'Protected content withheld on denied access.'}
@@ -305,6 +314,12 @@ export default function AccessMonitor({ session }) {
       </div>
 
       <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Access Decision Ledger</h2>
+            <p className="card-subtitle">Recorded policy evaluations across services, devices, and enforcement nodes.</p>
+          </div>
+        </div>
         <DataTable
           searchable
           searchPlaceholder="Search access events..."
@@ -327,7 +342,11 @@ export default function AccessMonitor({ session }) {
             {
               key: 'trust',
               header: 'Policy',
-              render: (e) => <DotStatus label={e.decision === 'ALLOW' ? 'Permitted' : 'Blocked'} tone={e.decision === 'ALLOW' ? 'green' : 'red'} />,
+              render: (e) => (
+                <span className="mono" style={{ color: e.decision === 'ALLOW' ? 'var(--status-green-text)' : 'var(--status-red-text)' }}>
+                  {e.decision === 'ALLOW' ? 'Permitted' : 'Blocked'}
+                </span>
+              ),
             },
             { key: 'decision', header: 'Decision', render: (e) => <StatusBadge status={e.decision} /> },
             { key: 'reason', header: 'Reason' },

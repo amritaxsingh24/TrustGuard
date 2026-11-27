@@ -116,6 +116,7 @@ public class PostQuantumPostureService {
     }
 
     public Map<String, Object> verifyShorResilience() {
+        auditLogService.ensureIntegrityHealthy();
         Map<String, Object> baseStatus = inspectPqcStatus();
         List<Map<String, Object>> checks = new ArrayList<>();
 

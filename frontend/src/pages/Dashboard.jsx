@@ -40,12 +40,20 @@ export default function Dashboard({ session }) {
   const denyPct = totalAccess > 0 ? 100 - allowPct : 0;
   const m = data.metricsSummary || {};
   const sev = data.openAlertsBySeverity || {};
+  const hasHighOrCriticalAlerts = (sev.CRITICAL || 0) > 0 || (sev.HIGH || 0) > 0;
+  const openAlertsTone =
+    data.openAlertCount > 0 ? (hasHighOrCriticalAlerts ? 'down' : 'neutral') : 'up';
   const recentRows = data.recentEvents || [];
 
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Security Overview</h2>
+        <div>
+          <h2 className="page-subheader-title">Security Overview</h2>
+          <p className="page-subheader-subtitle">
+            Post-quantum key posture, cluster quorum health, and tamper-evident audit telemetry.
+          </p>
+        </div>
         <div className="flex-row">
           <Link to="/devices" className="btn btn-primary">
             + Enrol Device
@@ -53,6 +61,42 @@ export default function Dashboard({ session }) {
           <button type="button" className="btn btn-secondary" onClick={load}>
             Refresh
           </button>
+        </div>
+      </div>
+
+      <div className="posture-hero">
+        <div className="posture-hero-left">
+          <div className="posture-3d-emblem" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z"
+                fill="rgba(146, 112, 47, 0.25)"
+                stroke="#d6b166"
+                strokeWidth="1.7"
+              />
+              <path d="M9 12.2L11 14.2L15.5 9.7" stroke="#F0EFE8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          <div>
+            <div className="posture-hero-kicker">Cluster Security Posture</div>
+            <div className="posture-hero-title">
+              {data.auditChainVerified ? 'Cryptographic Chain & Quorum Verified' : 'Audit Chain Attention Required'}
+            </div>
+            <div className="posture-hero-meta">
+              Active key v{data.activeKeyVersion} ({data.activeKeyStatus}) · Revocation epoch v{data.latestRevocationVersion}
+            </div>
+          </div>
+        </div>
+        <div className="posture-hero-pills">
+          <span className="posture-pill">
+            Quorum <strong>{data.acknowledgedNodes}/{data.totalNodes}</strong>
+          </span>
+          <span className="posture-pill">
+            Policy Allow <strong>{allowPct}%</strong>
+          </span>
+          <span className="posture-pill">
+            Audit Entries <strong>{data.auditEntryCount}</strong>
+          </span>
         </div>
       </div>
 
@@ -75,7 +119,7 @@ export default function Dashboard({ session }) {
           label="Open Alerts"
           value={data.openAlertCount}
           delta={`F1 ${m.f1Score ?? 0}`}
-          deltaTone={data.openAlertCount > 0 ? 'neutral' : 'up'}
+          deltaTone={openAlertsTone}
           meta={`Critical: ${sev.CRITICAL || 0} · High: ${sev.HIGH || 0} · Info: ${sev.INFO || 0}`}
         />
         <StatCard
@@ -116,9 +160,16 @@ export default function Dashboard({ session }) {
               Security Metrics
             </button>
           </div>
-          <Link to="/audit" className="btn btn-secondary btn-sm">
-            {session?.role === 'ADMIN' ? 'Verify Audit Chain' : 'View My Audit Log'}
-          </Link>
+          <div className="flex-row">
+            {data.openAlertCount > 0 && (
+              <Link to="/threats" className="btn btn-secondary btn-sm">
+                View Alerts
+              </Link>
+            )}
+            <Link to="/audit" className="btn btn-secondary btn-sm">
+              {session?.role === 'ADMIN' ? 'Verify Audit Chain' : 'View My Audit Log'}
+            </Link>
+          </div>
         </div>
 
         {tab === 'activity' && (

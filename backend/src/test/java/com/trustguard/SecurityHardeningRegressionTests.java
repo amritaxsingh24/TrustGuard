@@ -10,14 +10,18 @@ import com.trustguard.detection.DetectionOrchestrationService;
 import com.trustguard.dto.AuditVerifyResponse;
 import com.trustguard.entity.AuditLogEntity;
 import com.trustguard.entity.BackupRecordEntity;
+import com.trustguard.entity.ConsumedMessageEntity;
 import com.trustguard.entity.DeviceEntity;
 import com.trustguard.entity.ResourceEntity;
 import com.trustguard.entity.SecureMessageEntity;
 import com.trustguard.entity.SecurityAlertEntity;
+import com.trustguard.entity.SessionRecordEntity;
 import com.trustguard.entity.UserEntity;
+import com.trustguard.messaging.SecureMessagingService;
 import com.trustguard.repository.AccessEventRepository;
 import com.trustguard.repository.AuditLogRepository;
 import com.trustguard.repository.BackupRecordRepository;
+import com.trustguard.repository.ConsumedMessageRepository;
 import com.trustguard.repository.DeviceRepository;
 import com.trustguard.repository.KeyVersionRepository;
 import com.trustguard.repository.NodeKeyAcknowledgementRepository;
@@ -25,16 +29,19 @@ import com.trustguard.repository.ResourceRepository;
 import com.trustguard.repository.RolePermissionRepository;
 import com.trustguard.repository.SecureMessageRepository;
 import com.trustguard.repository.SecurityAlertRepository;
+import com.trustguard.repository.SessionRecordRepository;
 import com.trustguard.repository.SimulatedNodeRepository;
 import com.trustguard.repository.UserRepository;
 import com.trustguard.security.AuthRateLimiter;
 import com.trustguard.security.JwtService;
 import com.trustguard.service.KeyManagementService;
+import com.trustguard.service.SessionService;
 import com.trustguard.util.HashUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -74,7 +81,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class SecurityHardeningRegressionTests {
+public class SecurityHardeningRegressionTests {
 
     @Autowired
     private MockMvc mockMvc;
@@ -90,6 +97,18 @@ class SecurityHardeningRegressionTests {
 
     @Autowired
     private SecureMessageRepository messageRepository;
+
+    @Autowired
+    private SessionRecordRepository sessionRecordRepository;
+
+    @Autowired
+    private SessionService sessionService;
+
+    @Autowired
+    private ConsumedMessageRepository consumedMessageRepository;
+
+    @Autowired
+    private SecureMessagingService secureMessagingService;
 
     @Autowired
     private AuditLogRepository auditLogRepository;
@@ -126,6 +145,9 @@ class SecurityHardeningRegressionTests {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private KeyVersionRepository keyVersionRepository;
@@ -292,7 +314,7 @@ class SecurityHardeningRegressionTests {
                 .count();
         assertEquals(commitRejBefore + 1, commitRejAfter);
 
-        // 2. Corrupted ciphertext with AES-GCM failure marks message REJECTED permanently without losing audit or consuming key before verification
+        // 2. Corrupted ciphertext with AES-GCM failure marks message REJECTED permanently, erases ephemeral key after commit, and blocks subsequent receive
         String gcmFailMsgId = "reg-gcmfail-" + UUID.randomUUID().toString().substring(0, 8);
         mockMvc.perform(post("/api/v1/messages")
                         .header("Authorization", "Bearer " + aliceToken)
@@ -315,11 +337,19 @@ class SecurityHardeningRegressionTests {
         SecureMessageEntity failedMsg = messageRepository.findByMessageId(gcmFailMsgId).orElseThrow();
         assertEquals("REJECTED", failedMsg.getStatus());
         assertEquals("AES_GCM_AUTH_FAILED", failedMsg.getVerificationOutcome());
-        assertTrue(keyStore.contains(failedMsg.getEphemeralKeyId() + "-priv"));
+        assertTrue(failedMsg.isForwardSecrecyErased());
+        assertFalse(keyStore.contains(failedMsg.getEphemeralKeyId() + "-priv"));
         assertTrue(auditLogRepository.findAllByOrderBySeqNumberDesc().stream()
                 .anyMatch(a -> "SECURE_MESSAGE_REJECTED".equals(a.getAction()) && gcmFailMsgId.equals(a.getResource())));
 
-        // 3. Signature failure on clean message does NOT erase ephemeral key, and audit is persisted
+        mockMvc.perform(post("/api/v1/messages/" + gcmFailMsgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("MESSAGE_REJECTED"));
+
+        // 3. Signature failure on caller override does NOT erase ephemeral key, and audit is persisted
         String sigFailMsgId = "reg-sigfail-" + UUID.randomUUID().toString().substring(0, 8);
         mockMvc.perform(post("/api/v1/messages")
                         .header("Authorization", "Bearer " + aliceToken)
@@ -340,6 +370,8 @@ class SecurityHardeningRegressionTests {
                 .andExpect(jsonPath("$.code").value("SIGNATURE_INVALID"));
 
         SecureMessageEntity sigFailedMsg = messageRepository.findByMessageId(sigFailMsgId).orElseThrow();
+        assertEquals("SENT", sigFailedMsg.getStatus());
+        assertFalse(sigFailedMsg.isForwardSecrecyErased());
         assertTrue(keyStore.contains(sigFailedMsg.getEphemeralKeyId() + "-priv"));
         assertTrue(auditLogService.verifyChainReadOnly().valid());
     }
@@ -1533,7 +1565,8 @@ class SecurityHardeningRegressionTests {
                         ))))
                 .andExpect(status().isOk());
 
-        // Deactivate recipient user -> receive blocked with RECIPIENT_INACTIVE even via admin
+        // Deactivate recipient user -> admin impersonation blocked (403), deactivated JWT rejected (401),
+        // and service-level delivery check rejects inactive recipient (RECIPIENT_INACTIVE)
         UserEntity deactivated = userRepository.findByUsername("msg-sec-rcpt").orElseThrow();
         deactivated.setActive(false);
         userRepository.save(deactivated);
@@ -1543,7 +1576,30 @@ class SecurityHardeningRegressionTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"claimedRecipientUsername\":\"msg-sec-rcpt\"}"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("RECIPIENT_INACTIVE"));
+                .andExpect(jsonPath("$.code").value("RECIPIENT_IMPERSONATION"));
+
+        mockMvc.perform(post("/api/v1/messages/" + msgId3 + "/receive")
+                        .header("Authorization", "Bearer " + rJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_REQUIRED"));
+
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+                new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                        "msg-sec-rcpt", null,
+                        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))
+                )
+        );
+        try {
+            com.trustguard.exception.AccessDeniedBusinessException ex = assertThrows(
+                    com.trustguard.exception.AccessDeniedBusinessException.class,
+                    () -> secureMessagingService.receiveMessage(msgId3, null)
+            );
+            assertEquals("RECIPIENT_INACTIVE", ex.getCode());
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
 
         // Strict JWT checks: missing typ, wrong typ, and future iat (> +60s) rejected even with valid HMAC
         byte[] hmacKey = keyStore.getOrCreateJwtSigningSecret("");
@@ -1610,5 +1666,851 @@ class SecurityHardeningRegressionTests {
         ProtectedKeyStore wrongMaster = new ProtectedKeyStore(ksPath.toString(), prodEnv, "WrongMasterKey32BytesForAesGcmTest!");
         wrongMaster.init();
         assertThrows(IllegalStateException.class, () -> wrongMaster.loadSecret(ref));
+    }
+
+    @Test
+    void adminAndNonRecipientsCannotDecryptMessagesAndFailedReceivePreservesPendingDelivery() throws Exception {
+        String msgId = "reg-no-admin-e2e-" + UUID.randomUUID().toString().substring(0, 8);
+        String secretBody = "Alice-to-Bob confidential payload";
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", secretBody,
+                                "customMessageId", msgId
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SENT"))
+                .andExpect(jsonPath("$.forwardSecrecyErased").value(false));
+
+        // 1. ADMIN attempting direct receive or claimedRecipientUsername=bob MUST be blocked with 403
+        String adminResp1 = mockMvc.perform(post("/api/v1/messages/" + msgId + "/receive")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("RECIPIENT_MISMATCH"))
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(adminResp1.contains(secretBody));
+
+        String adminResp2 = mockMvc.perform(post("/api/v1/messages/" + msgId + "/receive")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"claimedRecipientUsername\":\"bob\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("RECIPIENT_IMPERSONATION"))
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(adminResp2.contains(secretBody));
+
+        // 2. Another USER (charlie) MUST be blocked with 403
+        mockMvc.perform(post("/api/v1/messages/" + msgId + "/receive")
+                        .header("Authorization", "Bearer " + charlieToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("RECIPIENT_MISMATCH"));
+
+        // 3. Failed overrideCiphertext receive by Bob MUST NOT destroy the legitimate pending message
+        String fakeCt = Base64.getEncoder().encodeToString("tampered-override".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(post("/api/v1/messages/" + msgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("overrideCiphertextB64", fakeCt))))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SIGNATURE_INVALID"));
+
+        SecureMessageEntity stillPending = messageRepository.findByMessageId(msgId).orElseThrow();
+        assertEquals("SENT", stillPending.getStatus());
+        assertTrue(keyStore.contains(stillPending.getEphemeralKeyId() + "-priv"));
+
+        // 4. Legitimate receive by Bob now succeeds and deletes ephemeral key
+        mockMvc.perform(post("/api/v1/messages/" + msgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DELIVERED"))
+                .andExpect(jsonPath("$.forwardSecrecyErased").value(true))
+                .andExpect(jsonPath("$.decryptedPlaintext").value(secretBody));
+
+        assertFalse(keyStore.contains(stillPending.getEphemeralKeyId() + "-priv"));
+
+        // 5. Delivered message cannot be decrypted again
+        mockMvc.perform(post("/api/v1/messages/" + msgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REPLAY_DETECTED"));
+    }
+
+    @Test
+    void recipientBoundDualKemRejectsTamperedMetadataKemIvAadSignatureAndLegacyFormats() throws Exception {
+        // 1. Verify v2 dual-KEM envelope structure and recipient-device key binding
+        String boundMsgId = "reg-v2-kem-" + UUID.randomUUID().toString().substring(0, 8);
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", "Recipient bound payload",
+                                "customMessageId", boundMsgId
+                        ))))
+                .andExpect(status().isOk());
+
+        SecureMessageEntity bound = messageRepository.findByMessageId(boundMsgId).orElseThrow();
+        assertTrue(bound.getKemCiphertextB64().startsWith("v2:"));
+        String[] kemParts = bound.getKemCiphertextB64().substring(3).split(":", -1);
+        assertEquals(2, kemParts.length);
+        byte[] ctRecipient = Base64.getDecoder().decode(kemParts[0]);
+        byte[] ctEphemeral = Base64.getDecoder().decode(kemParts[1]);
+        assertEquals(PostQuantumCryptoService.ML_KEM_768_CIPHERTEXT_BYTES, ctRecipient.length);
+        assertEquals(PostQuantumCryptoService.ML_KEM_768_CIPHERTEXT_BYTES, ctEphemeral.length);
+        assertFalse(java.util.Arrays.equals(ctRecipient, ctEphemeral));
+
+        // Swapping recipient device's KEM private key breaks decapsulation even when ephemeral key is intact
+        String bobDevUid = bound.getRecipientDevice().getDeviceUid();
+        byte[] realBobKemPriv = keyStore.loadSecret(bobDevUid + "-kem-priv");
+        try {
+            PostQuantumCryptoService.RawKeyPair wrongKem = cryptoService.generateMlKem768KeyPair();
+            keyStore.storeSecret(bobDevUid + "-kem-priv", wrongKem.privateKey());
+            cryptoService.zeroize(wrongKem.privateKey());
+
+            mockMvc.perform(post("/api/v1/messages/" + boundMsgId + "/receive")
+                            .header("Authorization", "Bearer " + bobToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("CIPHERTEXT_INVALID"));
+        } finally {
+            keyStore.storeSecret(bobDevUid + "-kem-priv", realBobKemPriv);
+            cryptoService.zeroize(realBobKemPriv);
+        }
+
+        // 2. Unsupported legacy v1 (unprefixed 1088-byte) KEM ciphertext rejected even if properly signed by sender
+        String legacyMsgId = "reg-legacy-v1-" + UUID.randomUUID().toString().substring(0, 8);
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", "Legacy check",
+                                "customMessageId", legacyMsgId
+                        ))))
+                .andExpect(status().isOk());
+
+        SecureMessageEntity legacyMsg = messageRepository.findByMessageId(legacyMsgId).orElseThrow();
+        byte[] aliceDsaPriv = keyStore.loadSecret(legacyMsg.getSenderDevice().getDeviceUid() + "-dsa-priv");
+        try {
+            String legacySingleCt = Base64.getEncoder().encodeToString(new byte[PostQuantumCryptoService.ML_KEM_768_CIPHERTEXT_BYTES]);
+            legacyMsg.setKemCiphertextB64(legacySingleCt);
+            String sigInput = legacyMsg.getMessageId() + "|" + legacySingleCt + "|" + legacyMsg.getIvB64()
+                    + "|" + legacyMsg.getCiphertextB64() + "|" + legacyMsg.getAadJson();
+            legacyMsg.setSignatureB64(Base64.getEncoder().encodeToString(
+                    cryptoService.signMlDsa65(aliceDsaPriv, sigInput.getBytes(StandardCharsets.UTF_8))));
+            messageRepository.saveAndFlush(legacyMsg);
+
+            mockMvc.perform(post("/api/v1/messages/" + legacyMsgId + "/receive")
+                            .header("Authorization", "Bearer " + bobToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("UNSUPPORTED_OR_MALFORMED_KEM_FORMAT"));
+
+            // 3. Tampering with IV, KEM ciphertext, AAD device UID, or signature rejects with 422
+            for (String field : List.of("KEM", "IV", "AAD_DEVICE", "SIG")) {
+                String tMsgId = "reg-tamper-" + field.toLowerCase() + "-" + UUID.randomUUID().toString().substring(0, 6);
+                mockMvc.perform(post("/api/v1/messages")
+                                .header("Authorization", "Bearer " + aliceToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of(
+                                        "recipientUsername", "bob",
+                                        "plaintext", "Tamper matrix " + field,
+                                        "customMessageId", tMsgId
+                                ))))
+                        .andExpect(status().isOk());
+                SecureMessageEntity tm = messageRepository.findByMessageId(tMsgId).orElseThrow();
+                if ("KEM".equals(field)) {
+                    byte[] flipped = ctEphemeral.clone();
+                    flipped[0] ^= 0x5A;
+                    tm.setKemCiphertextB64("v2:" + kemParts[0] + ":" + Base64.getEncoder().encodeToString(flipped));
+                } else if ("IV".equals(field)) {
+                    byte[] ivBytes = Base64.getDecoder().decode(tm.getIvB64());
+                    ivBytes[0] ^= 0x5A;
+                    tm.setIvB64(Base64.getEncoder().encodeToString(ivBytes));
+                } else if ("AAD_DEVICE".equals(field)) {
+                    tm.setAadJson(tm.getAadJson().replace(tm.getRecipientDevice().getDeviceUid(), "dev-forged-999"));
+                } else if ("SIG".equals(field)) {
+                    byte[] sigBytes = Base64.getDecoder().decode(tm.getSignatureB64());
+                    sigBytes[0] ^= 0x5A;
+                    tm.setSignatureB64(Base64.getEncoder().encodeToString(sigBytes));
+                }
+                messageRepository.saveAndFlush(tm);
+
+                int st = mockMvc.perform(post("/api/v1/messages/" + tMsgId + "/receive")
+                                .header("Authorization", "Bearer " + bobToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                        .andReturn().getResponse().getStatus();
+                assertEquals(422, st, "Expected 422 rejection for tampered " + field);
+            }
+        } finally {
+            cryptoService.zeroize(aliceDsaPriv);
+        }
+    }
+
+    @Test
+    void crashRecoveryReconcilesOrphanedDeliveredEphemeralKeyWithoutTouchingPendingMessages() throws Exception {
+        String crashedMsgId = "reg-crash-eph-" + UUID.randomUUID().toString().substring(0, 8);
+        String pendingMsgId = "reg-pending-eph-" + UUID.randomUUID().toString().substring(0, 8);
+
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", "Delivered before crash",
+                                "customMessageId", crashedMsgId
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", "Legitimate pending message",
+                                "customMessageId", pendingMsgId
+                        ))))
+                .andExpect(status().isOk());
+
+        // Simulate crash window: DB committed DELIVERED + ConsumedMessageEntity, but ephemeral key was NOT yet erased from ProtectedKeyStore
+        SecureMessageEntity crashed = messageRepository.findByMessageId(crashedMsgId).orElseThrow();
+        crashed.setStatus("DELIVERED");
+        crashed.setVerificationOutcome("VERIFIED_ML_DSA_AND_GCM");
+        crashed.setDeliveredAt(Instant.now());
+        messageRepository.saveAndFlush(crashed);
+
+        ConsumedMessageEntity consumed = new ConsumedMessageEntity();
+        consumed.setMessageId(crashedMsgId);
+        consumed.setRecipientUsername("bob");
+        consumed.setSenderUsername("alice");
+        consumed.setAadHash(HashUtil.sha256Hex(crashed.getAadJson()));
+        consumed.setConsumedAt(Instant.now());
+        consumedMessageRepository.saveAndFlush(consumed);
+
+        assertTrue(keyStore.contains(crashed.getEphemeralKeyId() + "-priv"));
+        assertTrue(keyStore.contains("eph-" + pendingMsgId + "-priv"));
+
+        // Reconciliation runs on startup/recovery: erases orphaned key, leaves pending message intact
+        secureMessagingService.reconcileOrphanedEphemeralKeys();
+
+        assertFalse(keyStore.contains(crashed.getEphemeralKeyId() + "-priv"));
+        assertTrue(keyStore.contains("eph-" + pendingMsgId + "-priv"));
+
+        mockMvc.perform(post("/api/v1/messages/" + pendingMsgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.decryptedPlaintext").value("Legitimate pending message"));
+    }
+
+    @Test
+    void sessionCloseAndResumeEnforceStrictOwnershipStatusDevicesExpiryAndHmacTokenBinding() throws Exception {
+        // Create isolated owner and peer users so device revocations / deactivation don't affect shared fixtures
+        UserEntity owner = new UserEntity();
+        owner.setUsername("sess-owner");
+        owner.setDisplayName("Session Owner");
+        owner.setEmail("sess-owner@trustguard.local");
+        owner.setRole("USER");
+        owner.setPasswordHash(passwordEncoder.encode("Pass!2026"));
+        owner.setActive(true);
+        userRepository.save(owner);
+
+        UserEntity peer = new UserEntity();
+        peer.setUsername("sess-peer");
+        peer.setDisplayName("Session Peer");
+        peer.setEmail("sess-peer@trustguard.local");
+        peer.setRole("USER");
+        peer.setPasswordHash(passwordEncoder.encode("Pass!2026"));
+        peer.setActive(true);
+        userRepository.save(peer);
+
+        long ownerDevId = objectMapper.readTree(mockMvc.perform(post("/api/v1/devices/enrol")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ownerUsername\":\"sess-owner\",\"deviceName\":\"Owner Phone\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        long peerDevId = objectMapper.readTree(mockMvc.perform(post("/api/v1/devices/enrol")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ownerUsername\":\"sess-peer\",\"deviceName\":\"Peer Workstation\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        String ownerJwt = login("sess-owner", "Pass!2026");
+
+        // 1. Open valid session bound to peer device
+        JsonNode openedJson = objectMapper.readTree(mockMvc.perform(post("/api/v1/sessions/open")
+                        .header("Authorization", "Bearer " + ownerJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("peerDeviceId", peerDevId))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andReturn().getResponse().getContentAsString());
+        String sessId = openedJson.get("sessionId").asText();
+        SessionRecordEntity stored = sessionRecordRepository.findBySessionId(sessId).orElseThrow();
+        Instant originalExpiresAt = stored.getExpiresAt();
+        assertNotNull(stored.getAuthTokenHash());
+        assertEquals(64, stored.getAuthTokenHash().length());
+
+        // 2. Different USER (charlie) and ADMIN CANNOT close or resume owner's session
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/close")
+                        .header("Authorization", "Bearer " + charlieToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_PEER_MISMATCH"));
+
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/close")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_PEER_MISMATCH"));
+
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + charlieToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_PEER_MISMATCH"));
+
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_PEER_MISMATCH"));
+
+        // 3. Owner closes own session -> CLOSED -> owner resumes cleanly, preserving original expiresAt
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/close")
+                        .header("Authorization", "Bearer " + ownerJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED"));
+
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + ownerJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESUMED"))
+                .andExpect(jsonPath("$.resumedCount").value(1));
+        assertEquals(originalExpiresAt, sessionRecordRepository.findBySessionId(sessId).orElseThrow().getExpiresAt());
+
+        // 4. Normal token renewal (fresh login without logout/revocation; tokenVersion unchanged) STILL allows resume
+        Thread.sleep(1100);
+        String renewedOwnerJwt = login("sess-owner", "Pass!2026");
+        assertNotEquals(ownerJwt, renewedOwnerJwt);
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESUMED"))
+                .andExpect(jsonPath("$.resumedCount").value(2));
+
+        // 5. Tampered / mismatched authTokenHash rejects resume cleanly
+        SessionRecordEntity hashTampered = sessionRecordRepository.findBySessionId(sessId).orElseThrow();
+        String validHash = hashTampered.getAuthTokenHash();
+        hashTampered.setAuthTokenHash("0".repeat(64));
+        sessionRecordRepository.saveAndFlush(hashTampered);
+
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_TOKEN_BINDING_INVALID"));
+
+        // Restore valid hash; check missing HMAC key fails securely without fallback to unkeyed SHA-256
+        hashTampered.setAuthTokenHash(validHash);
+        sessionRecordRepository.saveAndFlush(hashTampered);
+        byte[] savedHmacKey = keyStore.loadSecret("session-binding-hmac-key");
+        assertTrue(keyStore.eraseIfPresent("session-binding-hmac-key"));
+        try {
+            mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                            .header("Authorization", "Bearer " + renewedOwnerJwt))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("SESSION_BINDING_KEY_UNAVAILABLE"));
+        } finally {
+            keyStore.storeSecret("session-binding-hmac-key", savedHmacKey);
+            cryptoService.zeroize(savedHmacKey);
+        }
+
+        // 5b. Cross-session authTokenHash + timestamp transplantation into another sessionId is rejected
+        String targetSessId = objectMapper.readTree(mockMvc.perform(post("/api/v1/sessions/open")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("peerDeviceId", peerDevId))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("sessionId").asText();
+        SessionRecordEntity sourceSess = sessionRecordRepository.findBySessionId(sessId).orElseThrow();
+        SessionRecordEntity transplantedTarget = sessionRecordRepository.findBySessionId(targetSessId).orElseThrow();
+        transplantedTarget.setAuthTokenHash(sourceSess.getAuthTokenHash());
+        transplantedTarget.setCreatedAt(sourceSess.getCreatedAt());
+        transplantedTarget.setExpiresAt(sourceSess.getExpiresAt());
+        sessionRecordRepository.saveAndFlush(transplantedTarget);
+
+        mockMvc.perform(post("/api/v1/sessions/" + targetSessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_TOKEN_BINDING_INVALID"));
+
+        // 5c. DB-level expiresAt extension/tampering on valid session is rejected by HMAC
+        sourceSess.setExpiresAt(originalExpiresAt.plusSeconds(7200));
+        sessionRecordRepository.saveAndFlush(sourceSess);
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_TOKEN_BINDING_INVALID"));
+        sourceSess.setExpiresAt(originalExpiresAt);
+        sessionRecordRepository.saveAndFlush(sourceSess);
+
+        // 5d. Peer-device owner reassignment/identity mismatch is rejected by HMAC, then restoring recovers resume
+        DeviceEntity peerDevEntity = deviceRepository.findById(peerDevId).orElseThrow();
+        UserEntity charlieUser = userRepository.findByUsername("charlie").orElseThrow();
+        peerDevEntity.setOwner(charlieUser);
+        deviceRepository.saveAndFlush(peerDevEntity);
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_TOKEN_BINDING_INVALID"));
+        peerDevEntity.setOwner(peer);
+        deviceRepository.saveAndFlush(peerDevEntity);
+
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESUMED"))
+                .andExpect(jsonPath("$.resumedCount").value(3));
+
+        // 6. Terminal statuses (REVOKED, EXPIRED, unknown) rejected cleanly
+        SessionRecordEntity termTest = sessionRecordRepository.findBySessionId(sessId).orElseThrow();
+        termTest.setStatus("BOGUS_STATE");
+        sessionRecordRepository.saveAndFlush(termTest);
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_INVALID_STATE"));
+
+        // Restore ACTIVE for expiry check -> expired TTL persists EXPIRED and stays rejected
+        termTest.setStatus("ACTIVE");
+        termTest.setExpiresAt(Instant.now().minusSeconds(60));
+        sessionRecordRepository.saveAndFlush(termTest);
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_EXPIRED"));
+        assertEquals("EXPIRED", sessionRecordRepository.findBySessionId(sessId).orElseThrow().getStatus());
+
+        // Restore future expiry while status is EXPIRED -> terminal EXPIRED status still rejects
+        SessionRecordEntity alreadyExpired = sessionRecordRepository.findBySessionId(sessId).orElseThrow();
+        alreadyExpired.setExpiresAt(originalExpiresAt);
+        sessionRecordRepository.saveAndFlush(alreadyExpired);
+        mockMvc.perform(post("/api/v1/sessions/" + sessId + "/resume")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_EXPIRED"));
+
+        // 7. Explicit logout invalidates active JWTs & tokenVersion binding even after re-login
+        String postLogoutSessionJson = mockMvc.perform(post("/api/v1/sessions/open")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("peerDeviceId", peerDevId))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String logoutSessId = objectMapper.readTree(postLogoutSessionJson).get("sessionId").asText();
+
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header("Authorization", "Bearer " + renewedOwnerJwt))
+                .andExpect(status().isOk());
+
+        String postLogoutJwt = login("sess-owner", "Pass!2026");
+        mockMvc.perform(post("/api/v1/sessions/" + logoutSessId + "/resume")
+                        .header("Authorization", "Bearer " + postLogoutJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_TOKEN_BINDING_INVALID"));
+
+        // 8. Revoked peer device is rejected & marks session REVOKED
+        String peerRevSessId = objectMapper.readTree(mockMvc.perform(post("/api/v1/sessions/open")
+                        .header("Authorization", "Bearer " + postLogoutJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("peerDeviceId", peerDevId))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("sessionId").asText();
+
+        mockMvc.perform(post("/api/v1/devices/" + peerDevId + "/revoke")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Peer compromised\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/sessions/" + peerRevSessId + "/resume")
+                        .header("Authorization", "Bearer " + postLogoutJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PEER_REVOKED"));
+        assertEquals("REVOKED", sessionRecordRepository.findBySessionId(peerRevSessId).orElseThrow().getStatus());
+        // Subsequent resume on REVOKED session stays terminal even without re-checking devices
+        mockMvc.perform(post("/api/v1/sessions/" + peerRevSessId + "/resume")
+                        .header("Authorization", "Bearer " + postLogoutJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SESSION_REVOKED"));
+
+        // 9. Inactive owner account rejects resume (before touching devices) and revoked owner device is rejected
+        long freshPeerId = objectMapper.readTree(mockMvc.perform(post("/api/v1/devices/enrol")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ownerUsername\":\"sess-peer\",\"deviceName\":\"Peer Workstation 2\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        String ownerRevSessId = objectMapper.readTree(mockMvc.perform(post("/api/v1/sessions/open")
+                        .header("Authorization", "Bearer " + postLogoutJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("peerDeviceId", freshPeerId))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("sessionId").asText();
+
+        UserEntity sessOwnerDeactivated = userRepository.findByUsername("sess-owner").orElseThrow();
+        sessOwnerDeactivated.setActive(false);
+        userRepository.saveAndFlush(sessOwnerDeactivated);
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+                new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                        "sess-owner", null,
+                        List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))
+                )
+        );
+        try {
+            com.trustguard.exception.AccessDeniedBusinessException ex = assertThrows(
+                    com.trustguard.exception.AccessDeniedBusinessException.class,
+                    () -> sessionService.resumeSession(ownerRevSessId)
+            );
+            assertEquals("ACCOUNT_INACTIVE", ex.getCode());
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
+        sessOwnerDeactivated.setActive(true);
+        userRepository.saveAndFlush(sessOwnerDeactivated);
+
+        mockMvc.perform(post("/api/v1/devices/" + ownerDevId + "/revoke")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Owner device lost\"}"))
+                .andExpect(status().isOk());
+        String afterOwnerRevokeJwt = login("sess-owner", "Pass!2026");
+
+        mockMvc.perform(post("/api/v1/sessions/" + ownerRevSessId + "/resume")
+                        .header("Authorization", "Bearer " + afterOwnerRevokeJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("DEVICE_REVOKED"));
+        assertEquals("REVOKED", sessionRecordRepository.findBySessionId(ownerRevSessId).orElseThrow().getStatus());
+    }
+
+    public static class AbortRejectUpdateTrigger implements org.h2.api.Trigger {
+        @Override
+        public void init(java.sql.Connection conn, String schemaName, String triggerName, String tableName, boolean before, int type) {
+        }
+
+        @Override
+        public void fire(java.sql.Connection conn, Object[] oldRow, Object[] newRow) throws java.sql.SQLException {
+            throw new java.sql.SQLException("Simulated DB failure on terminal update");
+        }
+
+        @Override
+        public void close() {
+        }
+
+        @Override
+        public void remove() {
+        }
+    }
+
+    @Test
+    void localKekEncryptsAtRestPersistsAcrossRestartConcurrentlyAndFailsClosedOnMissingOrCorruptKek(@TempDir Path tempKsDir) throws Exception {
+        Path localKsPath = tempKsDir.resolve("local-keystore.json");
+        MockEnvironment localEnv = new MockEnvironment();
+        localEnv.setActiveProfiles("local");
+
+        // 1. Concurrent first initialization creates single 0600 local KEK without overwriting
+        int threads = 6;
+        ExecutorService exec = Executors.newFixedThreadPool(threads);
+        CountDownLatch gate = new CountDownLatch(1);
+        byte[] rawSecret = "local-kem-private-key-material-001".getBytes(StandardCharsets.UTF_8);
+        String ref;
+        try {
+            List<Future<ProtectedKeyStore>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(exec.submit(() -> {
+                    gate.await(5, TimeUnit.SECONDS);
+                    ProtectedKeyStore ks = new ProtectedKeyStore(localKsPath.toString(), localEnv, "");
+                    ks.init();
+                    return ks;
+                }));
+            }
+            gate.countDown();
+            List<ProtectedKeyStore> stores = new ArrayList<>();
+            for (Future<ProtectedKeyStore> f : futures) {
+                stores.add(f.get(15, TimeUnit.SECONDS));
+            }
+            ProtectedKeyStore primary = stores.get(0);
+            assertTrue(primary.isMasterKeyEncryptionActive());
+            Path kekPath = primary.getLocalKekPath();
+            assertTrue(Files.exists(kekPath));
+            assertEquals(32, Files.size(kekPath));
+            assertEquals(
+                    java.util.Set.of(
+                            java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                            java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
+                    ),
+                    Files.getPosixFilePermissions(kekPath)
+            );
+            byte[] originalKekBytes = Files.readAllBytes(kekPath);
+
+            ref = primary.storeSecret("local-priv-1", rawSecret);
+            String rawKsText = Files.readString(localKsPath, StandardCharsets.UTF_8);
+            assertTrue(rawKsText.contains("gcm-v1:"));
+            assertFalse(rawKsText.contains(Base64.getEncoder().encodeToString(rawSecret)));
+
+            // 2. Restart against same keystore reloads existing KEK cleanly without overwriting it
+            ProtectedKeyStore restarted = new ProtectedKeyStore(localKsPath.toString(), localEnv, "");
+            restarted.init();
+            assertArrayEquals(originalKekBytes, Files.readAllBytes(kekPath));
+            assertArrayEquals(rawSecret, restarted.loadSecret(ref));
+
+            // 3. Corrupted KEK (wrong length or all-zeros) fails closed on init without overwriting
+            byte[] corruptLen = new byte[]{1, 2, 3, 4};
+            Files.write(kekPath, corruptLen);
+            ProtectedKeyStore corruptLenKs = new ProtectedKeyStore(localKsPath.toString(), localEnv, "");
+            assertThrows(IllegalStateException.class, corruptLenKs::init);
+            assertArrayEquals(corruptLen, Files.readAllBytes(kekPath));
+
+            Files.write(kekPath, new byte[32]);
+            ProtectedKeyStore zeroKekKs = new ProtectedKeyStore(localKsPath.toString(), localEnv, "");
+            assertThrows(IllegalStateException.class, zeroKekKs::init);
+
+            // 4. Wrong 32-byte KEK fails closed on decrypt rather than falling back
+            byte[] wrongKek = new byte[32];
+            java.util.Arrays.fill(wrongKek, (byte) 0x5A);
+            Files.write(kekPath, wrongKek);
+            ProtectedKeyStore wrongKekKs = new ProtectedKeyStore(localKsPath.toString(), localEnv, "");
+            wrongKekKs.init();
+            assertThrows(IllegalStateException.class, () -> wrongKekKs.loadSecret(ref));
+
+            // 5. Missing KEK for an existing keystore fails closed without recreating a replacement KEK
+            Files.delete(kekPath);
+            assertFalse(Files.exists(kekPath));
+            ProtectedKeyStore missingKekKs = new ProtectedKeyStore(localKsPath.toString(), localEnv, "");
+            assertThrows(IllegalStateException.class, missingKekKs::init);
+            assertFalse(Files.exists(kekPath));
+
+            // 6. Plaintext Base64 entries are rejected even in local profile (no plaintext fallback)
+            Files.write(kekPath, originalKekBytes);
+            Path ptKsPath = tempKsDir.resolve("plaintext-injected.json");
+            ProtectedKeyStore ptKs = new ProtectedKeyStore(ptKsPath.toString(), localEnv, "");
+            ptKs.init();
+            Files.writeString(
+                    ptKsPath,
+                    "{\"injected\":\"" + Base64.getEncoder().encodeToString(rawSecret) + "\"}",
+                    StandardCharsets.UTF_8
+            );
+            ProtectedKeyStore ptReloaded = new ProtectedKeyStore(ptKsPath.toString(), localEnv, "");
+            ptReloaded.init();
+            assertThrows(IllegalStateException.class, () -> ptReloaded.loadSecret("injected"));
+
+            // 7. Production profile still strictly requires TRUSTGUARD_KEYSTORE_MASTER_KEY
+            MockEnvironment prodEnv = new MockEnvironment();
+            prodEnv.setActiveProfiles("prod");
+            ProtectedKeyStore prodMissing = new ProtectedKeyStore(tempKsDir.resolve("prod-no-master.json").toString(), prodEnv, "");
+            assertThrows(IllegalStateException.class, prodMissing::init);
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
+    @Test
+    void backupVerifyAndRestoreFailClosedWithoutAutoCreatingMissingHmacKey() throws Exception {
+        keyStore.eraseIfPresent("backup-integrity-hmac-key");
+        MvcResult bakRes = mockMvc.perform(post("/api/v1/backups/create")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verificationStatus").value("VERIFIED"))
+                .andExpect(jsonPath("$.authMode").value("hkdf-root-v2"))
+                .andReturn();
+        JsonNode bakJson = objectMapper.readTree(bakRes.getResponse().getContentAsString());
+        String backupId = bakJson.get("backupId").asText();
+        assertEquals(32, bakJson.get("authKeyId").asText().length());
+        assertFalse(keyStore.contains("backup-integrity-hmac-key"));
+
+        // Corrupt coupled backupRecord authKeyId / DB HMAC so verification key lookup fails closed without creating keys
+        BackupRecordEntity record = backupRecordRepository.findByBackupId(backupId).orElseThrow();
+        String originalAuthKeyId = record.getAuthKeyId();
+        record.setAuthKeyId("f".repeat(32));
+        backupRecordRepository.saveAndFlush(record);
+
+        mockMvc.perform(post("/api/v1/backups/" + backupId + "/verify")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verificationStatus").value("CORRUPTED"));
+        assertFalse(keyStore.contains("backup-integrity-hmac-key"));
+
+        mockMvc.perform(post("/api/v1/backups/" + backupId + "/restore")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("BACKUP_AUTH_KEY_UNAVAILABLE"));
+        assertFalse(keyStore.contains("backup-integrity-hmac-key"));
+
+        // Restoring metadata allows external root-derived verification cleanly even when live keystore.json is deleted
+        record.setAuthKeyId(originalAuthKeyId);
+        backupRecordRepository.saveAndFlush(record);
+        Path liveKs = keyStore.getKeystorePath();
+        Files.deleteIfExists(liveKs);
+        assertFalse(Files.exists(liveKs));
+
+        mockMvc.perform(post("/api/v1/backups/" + backupId + "/verify")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verificationStatus").value("VERIFIED"));
+
+        mockMvc.perform(post("/api/v1/backups/" + backupId + "/restore")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.restoreStatus").value("RESTORED"));
+        assertTrue(Files.exists(liveKs));
+    }
+
+    @Test
+    void ephemeralKeyLifecycleErasesOnPermanentRejectionPreservesOnRollbackAndExpiresStaleMessages() throws Exception {
+        // 1. Transaction rollback during permanent rejection leaves message SENT and preserves ephemeral key
+        String rbMsgId = "reg-rollback-" + UUID.randomUUID().toString().substring(0, 8);
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", "Rollback preservation secret",
+                                "customMessageId", rbMsgId
+                        ))))
+                .andExpect(status().isOk());
+
+        SecureMessageEntity rbEntity = messageRepository.findByMessageId(rbMsgId).orElseThrow();
+        String origCt = rbEntity.getCiphertextB64();
+        byte[] tamperedCt = Base64.getDecoder().decode(origCt);
+        tamperedCt[0] ^= 0x3C;
+        rbEntity.setCiphertextB64(Base64.getEncoder().encodeToString(tamperedCt));
+        messageRepository.saveAndFlush(rbEntity);
+
+        jdbcTemplate.execute(
+                "CREATE TRIGGER fail_msg_reject BEFORE UPDATE ON secure_messages FOR EACH ROW "
+                        + "CALL \"com.trustguard.SecurityHardeningRegressionTests$AbortRejectUpdateTrigger\""
+        );
+        try {
+            // Attempting receive triggers DB update failure inside markTerminalIfPending; TX rolls back
+            int st = mockMvc.perform(post("/api/v1/messages/" + rbMsgId + "/receive")
+                            .header("Authorization", "Bearer " + bobToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andReturn().getResponse().getStatus();
+            assertEquals(500, st);
+
+            SecureMessageEntity afterRollback = messageRepository.findByMessageId(rbMsgId).orElseThrow();
+            assertEquals("SENT", afterRollback.getStatus());
+            assertFalse(afterRollback.isForwardSecrecyErased());
+            assertTrue(keyStore.contains(afterRollback.getEphemeralKeyId() + "-priv"));
+        } finally {
+            jdbcTemplate.execute("DROP TRIGGER IF EXISTS fail_msg_reject");
+        }
+
+        // Restore valid ciphertext -> Bob still decrypts cleanly after rollback recovery!
+        SecureMessageEntity restoredEntity = messageRepository.findByMessageId(rbMsgId).orElseThrow();
+        restoredEntity.setCiphertextB64(origCt);
+        messageRepository.saveAndFlush(restoredEntity);
+        mockMvc.perform(post("/api/v1/messages/" + rbMsgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.decryptedPlaintext").value("Rollback preservation secret"));
+
+        // 2. Late receive on expired unread SENT message transitions to EXPIRED, erases key, and rejects decryption
+        String lateExpiredMsgId = "reg-ttl-late-" + UUID.randomUUID().toString().substring(0, 8);
+        mockMvc.perform(post("/api/v1/messages")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "recipientUsername", "bob",
+                                "plaintext", "Expired unread secret",
+                                "customMessageId", lateExpiredMsgId
+                        ))))
+                .andExpect(status().isOk());
+
+        long ttlSec = secureMessagingService.getPendingMessageTtlSeconds();
+        assertTrue(ttlSec > 0);
+        jdbcTemplate.update(
+                "UPDATE secure_messages SET created_at = ? WHERE message_id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(ttlSec + 120)),
+                lateExpiredMsgId
+        );
+
+        String expiredResp = mockMvc.perform(post("/api/v1/messages/" + lateExpiredMsgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("MESSAGE_EXPIRED"))
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(expiredResp.contains("Expired unread secret"));
+
+        SecureMessageEntity expiredMsg = messageRepository.findByMessageId(lateExpiredMsgId).orElseThrow();
+        assertEquals("EXPIRED", expiredMsg.getStatus());
+        assertTrue(expiredMsg.isForwardSecrecyErased());
+        assertFalse(keyStore.contains(expiredMsg.getEphemeralKeyId() + "-priv"));
+
+        // Repeat receive stays rejected
+        mockMvc.perform(post("/api/v1/messages/" + lateExpiredMsgId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("MESSAGE_EXPIRED"));
+
+        // 3. Idempotent startup reconciliation cleans DELIVERED orphan, REJECTED orphan, & stale SENT past TTL while keeping fresh SENT
+        String orphanDeliveredId = "reg-rec-deliv-" + UUID.randomUUID().toString().substring(0, 8);
+        String orphanRejectedId = "reg-rec-rej-" + UUID.randomUUID().toString().substring(0, 8);
+        String staleSentId = "reg-rec-stale-" + UUID.randomUUID().toString().substring(0, 8);
+        String activeSentId = "reg-rec-active-" + UUID.randomUUID().toString().substring(0, 8);
+
+        for (String id : List.of(orphanDeliveredId, orphanRejectedId, staleSentId, activeSentId)) {
+            mockMvc.perform(post("/api/v1/messages")
+                            .header("Authorization", "Bearer " + aliceToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "recipientUsername", "bob",
+                                    "plaintext", "Reconciliation " + id,
+                                    "customMessageId", id
+                            ))))
+                    .andExpect(status().isOk());
+        }
+
+        jdbcTemplate.update("UPDATE secure_messages SET status = 'DELIVERED' WHERE message_id = ?", orphanDeliveredId);
+        jdbcTemplate.update("UPDATE secure_messages SET status = 'REJECTED' WHERE message_id = ?", orphanRejectedId);
+        jdbcTemplate.update(
+                "UPDATE secure_messages SET created_at = ? WHERE message_id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(ttlSec + 120)),
+                staleSentId
+        );
+
+        // Run startup reconciliation twice to prove idempotency
+        secureMessagingService.reconcileOrphanedEphemeralKeys();
+        secureMessagingService.reconcileOrphanedEphemeralKeys();
+
+        assertFalse(keyStore.contains("eph-" + orphanDeliveredId + "-priv"));
+        assertFalse(keyStore.contains("eph-" + orphanRejectedId + "-priv"));
+        assertFalse(keyStore.contains("eph-" + staleSentId + "-priv"));
+        SecureMessageEntity reconciledStale = messageRepository.findByMessageId(staleSentId).orElseThrow();
+        assertEquals("EXPIRED", reconciledStale.getStatus());
+        assertTrue(reconciledStale.isForwardSecrecyErased());
+
+        // Active unexpired SENT message retains its key and still decrypts cleanly
+        assertTrue(keyStore.contains("eph-" + activeSentId + "-priv"));
+        mockMvc.perform(post("/api/v1/messages/" + activeSentId + "/receive")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.decryptedPlaintext").value("Reconciliation " + activeSentId));
     }
 }

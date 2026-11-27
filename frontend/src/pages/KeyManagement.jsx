@@ -45,7 +45,12 @@ export default function KeyManagement({ session }) {
     return (
       <div>
         <div className="page-subheader">
-          <h2 className="page-subheader-title">Cluster Key Management</h2>
+          <div>
+            <h2 className="page-subheader-title">Cluster Key Management</h2>
+            <p className="page-subheader-subtitle">
+              Post-quantum key preparation, cluster quorum acknowledgements, and cutoff-enforced rotation.
+            </p>
+          </div>
         </div>
         <div className="banner banner-info">
           Administrator role required to inspect key versions, rotation epochs, and cluster quorum acknowledgements.
@@ -162,17 +167,21 @@ export default function KeyManagement({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Key Lifecycle</h2>
-        <div className="flex-row">
-          <label style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-            Grace (sec):{' '}
+        <div>
+          <h2 className="page-subheader-title">Key Lifecycle</h2>
+          <p className="page-subheader-subtitle">
+            Post-quantum key preparation, cluster quorum acknowledgements, and cutoff-enforced rotation.
+          </p>
+        </div>
+        <div className="flex-row key-toolbar-actions">
+          <label className="inline-field">
+            <span>Grace (sec)</span>
             <input
               type="number"
               min="0"
               max="3600"
               value={gracePeriodSeconds}
               onChange={(e) => setGracePeriodSeconds(e.target.value)}
-              style={{ width: '74px', padding: '6px 8px', borderRadius: '8px', border: '1px solid #d1d5db' }}
             />
           </label>
           <button type="button" className="btn btn-primary" disabled={!isAdmin || busy} onClick={handlePrepare}>
@@ -206,6 +215,12 @@ export default function KeyManagement({ session }) {
       </div>
 
       <div className="card section-gap">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Key Version Registry</h2>
+            <p className="card-subtitle">Prepared, distributed, committed, and retired key epochs across cluster nodes.</p>
+          </div>
+        </div>
         <DataTable
           searchable
           searchPlaceholder="Search key versions..."
@@ -228,7 +243,7 @@ export default function KeyManagement({ session }) {
               key: 'acks',
               header: 'Node Acks',
               render: (k) => (
-                <div className="flex-row">
+                <div className="ack-chip-list">
                   {(k.acknowledgements || []).map((a) => (
                     <DotStatus
                       key={a.nodeCode}
@@ -298,7 +313,10 @@ export default function KeyManagement({ session }) {
 
         <div className="card">
           <div className="card-header">
-            <h2 className="card-title">Rotation Timeline</h2>
+            <div>
+              <h2 className="card-title">Rotation Timeline</h2>
+              <p className="card-subtitle">Chronological key preparation, quorum activation, and cutoff boundaries.</p>
+            </div>
           </div>
           <Timeline items={timelineItems} />
         </div>

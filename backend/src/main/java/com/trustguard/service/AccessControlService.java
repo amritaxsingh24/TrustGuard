@@ -14,6 +14,7 @@ import com.trustguard.entity.UserEntity;
 import com.trustguard.exception.AccessDeniedBusinessException;
 import com.trustguard.exception.ConflictException;
 import com.trustguard.exception.ResourceNotFoundException;
+import com.trustguard.recovery.SecurityStateCoordinator;
 import com.trustguard.repository.AccessEventRepository;
 import com.trustguard.repository.DeviceRepository;
 import com.trustguard.repository.ResourceRepository;
@@ -51,6 +52,7 @@ public class AccessControlService {
     private final PostQuantumCryptoService cryptoService;
     private final AuditLogService auditLogService;
     private final SecurityPersistenceService persistenceService;
+    private final SecurityStateCoordinator coordinator;
     private final ReentrantLock[] requestIdLocks = new ReentrantLock[LOCK_STRIPES];
 
     public AccessControlService(
@@ -64,7 +66,8 @@ public class AccessControlService {
             DeviceService deviceService,
             PostQuantumCryptoService cryptoService,
             AuditLogService auditLogService,
-            SecurityPersistenceService persistenceService
+            SecurityPersistenceService persistenceService,
+            SecurityStateCoordinator coordinator
     ) {
         this.userRepository = userRepository;
         this.deviceRepository = deviceRepository;
@@ -77,29 +80,32 @@ public class AccessControlService {
         this.cryptoService = cryptoService;
         this.auditLogService = auditLogService;
         this.persistenceService = persistenceService;
+        this.coordinator = coordinator;
         for (int i = 0; i < LOCK_STRIPES; i++) {
             this.requestIdLocks[i] = new ReentrantLock();
         }
     }
 
     public List<Map<String, Object>> listResources() {
-        List<ResourceEntity> resources = SecurityUtils.isAdmin()
-                ? resourceRepository.findAllByOrderByIdAsc()
-                : resourceRepository.findByOwnerUsernameOrderByIdAsc(SecurityUtils.currentUsername());
-        return resources.stream()
-                .map(r -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("id", r.getId());
-                    m.put("resourceKey", r.getResourceKey());
-                    m.put("title", r.getTitle());
-                    m.put("ownerUsername", r.getOwner().getUsername());
-                    m.put("allowedServices", r.getAllowedServices());
-                    m.put("classification", r.getClassification());
-                    m.put("activeKeyVersion", r.getActiveKeyVersion().getVersionNumber());
-                    m.put("updatedAt", r.getUpdatedAt());
-                    return m;
-                })
-                .toList();
+        return coordinator.withReadLock(() -> {
+            List<ResourceEntity> resources = SecurityUtils.isAdmin()
+                    ? resourceRepository.findAllByOrderByIdAsc()
+                    : resourceRepository.findByOwnerUsernameOrderByIdAsc(SecurityUtils.currentUsername());
+            return resources.stream()
+                    .map(r -> {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("id", r.getId());
+                        m.put("resourceKey", r.getResourceKey());
+                        m.put("title", r.getTitle());
+                        m.put("ownerUsername", r.getOwner().getUsername());
+                        m.put("allowedServices", r.getAllowedServices());
+                        m.put("classification", r.getClassification());
+                        m.put("activeKeyVersion", r.getActiveKeyVersion().getVersionNumber());
+                        m.put("updatedAt", r.getUpdatedAt());
+                        return m;
+                    })
+                    .toList();
+        });
     }
 
     public List<Map<String, Object>> listAccessEvents() {
@@ -153,6 +159,7 @@ public class AccessControlService {
     }
 
     public AccessCheckResponse checkAccess(AccessCheckRequest req) {
+        auditLogService.ensureIntegrityHealthy();
         String authenticatedPrincipal = SecurityUtils.currentUsername();
         boolean simulationMode = req.simulationMode();
         String actorUsername = authenticatedPrincipal;
@@ -187,21 +194,22 @@ public class AccessControlService {
         String resolvedActorUsername = actorUsername;
         byte[] finalProtectedReadPk = validatedProtectedReadPk;
 
-        ReentrantLock lock = requestIdLocks[Math.floorMod(requestId.hashCode(), LOCK_STRIPES)];
-        AccessEvaluationTxOutcome outcome;
-        lock.lock();
-        try {
-            outcome = persistenceService.inTransaction(() -> evaluateAndPersistAccess(
-                    req,
-                    requestId,
-                    resolvedActorUsername,
-                    authenticatedPrincipal,
-                    simulationMode,
-                    finalProtectedReadPk
-            ));
-        } finally {
-            lock.unlock();
-        }
+        AccessEvaluationTxOutcome outcome = coordinator.withReadLock(() -> {
+            ReentrantLock lock = requestIdLocks[Math.floorMod(requestId.hashCode(), LOCK_STRIPES)];
+            lock.lock();
+            try {
+                return persistenceService.inTransaction(() -> evaluateAndPersistAccess(
+                        req,
+                        requestId,
+                        resolvedActorUsername,
+                        authenticatedPrincipal,
+                        simulationMode,
+                        finalProtectedReadPk
+                ));
+            } finally {
+                lock.unlock();
+            }
+        });
 
         if (outcome.pendingAlert() != null) {
             PendingLiveAlert alert = outcome.pendingAlert();

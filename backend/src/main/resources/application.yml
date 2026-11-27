@@ -24,6 +24,15 @@ trustguard:
   keystore:
     path: ${TRUSTGUARD_KEYSTORE_PATH:./data/trustguard-keystore.json}
     master-key: ${TRUSTGUARD_KEYSTORE_MASTER_KEY:}
+  audit:
+    checkpoint-dir: ${TRUSTGUARD_AUDIT_CHECKPOINT_DIR:}
+    anchor-key: ${TRUSTGUARD_AUDIT_ANCHOR_KEY:}
+  backup:
+    # Unambiguous explicit encodings:
+    #   auth-key: b64:<base64> | hex:<hex> | utf8:<passphrase> (>= 32 bytes). Optional; defaults to hkdf-root-v2.
+    #   verify-keys: comma-separated <root|external>:<b64|hex|utf8>:<secret> retired read-only verification keys.
+    auth-key: ${TRUSTGUARD_BACKUP_AUTH_KEY:}
+    verify-keys: ${TRUSTGUARD_BACKUP_VERIFY_KEYS:}
   jwt:
     secret: ${TRUSTGUARD_JWT_SECRET:}
     expiration-seconds: 28800
@@ -39,3 +48,5 @@ trustguard:
     seed-enabled: ${TRUSTGUARD_DEMO_SEED_ENABLED:true}
     password: ${TRUSTGUARD_DEMO_PASSWORD:}
     default-grace-seconds: 60
+  messaging:
+    pending-ttl-seconds: ${TRUSTGUARD_MESSAGING_PENDING_TTL_SECONDS:86400}

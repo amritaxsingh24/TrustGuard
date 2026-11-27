@@ -91,32 +91,42 @@ export default function AuditLogs({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Audit Ledger</h2>
-        <div className="flex-row">
-          {isAdmin && (
-            <>
+        <div>
+          <h2 className="page-subheader-title">Audit Ledger</h2>
+          <p className="page-subheader-subtitle">
+            SHA-256 hash-chained event ledger, cryptographic integrity verification, and tamper diagnostics.
+          </p>
+        </div>
+        <div className="audit-action-groups">
+          <div className="flex-row">
+            {isAdmin && (
               <button type="button" className="btn btn-primary" disabled={busy} onClick={handleVerify}>
                 Verify Chain
               </button>
-              <button type="button" className="btn btn-danger" disabled={busy} onClick={handleSimulateTamper}>
+            )}
+            <button type="button" className="btn btn-secondary" onClick={load}>
+              Refresh
+            </button>
+          </div>
+          {isAdmin && (
+            <div className="audit-sim-group">
+              <span className="audit-sim-label">Fault Test</span>
+              <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={handleSimulateTamper}>
                 Simulate Row Tamper
               </button>
-              <button type="button" className="btn btn-secondary" disabled={busy} onClick={handleRevertTamper}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={handleRevertTamper}>
                 Revert Tamper
               </button>
-            </>
+            </div>
           )}
-          <button type="button" className="btn btn-secondary" onClick={load}>
-            Refresh
-          </button>
         </div>
       </div>
 
       {error && <div className="banner banner-danger">{error}</div>}
 
       {verification && (
-        <div className={`banner ${verification.valid ? 'banner-success' : 'banner-danger'}`}>
-          <div className="flex-row" style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
+        <div className={`banner audit-verify-banner ${verification.valid ? 'banner-success' : 'banner-danger'}`}>
+          <div className="eval-result-header" style={{ marginBottom: !verification.valid || verification.limitationNotice ? '8px' : 0 }}>
             <div>
               <strong>{verification.valid ? 'Audit Hash Chain Verified' : 'Tamper Detected in Audit Hash Chain'}</strong>{' '}
               — {verification.message}
@@ -124,7 +134,7 @@ export default function AuditLogs({ session }) {
             <StatusBadge status={verification.valid ? 'VERIFIED' : 'CORRUPTED'} />
           </div>
           {!verification.valid && (
-            <div className="mono" style={{ fontSize: '12px', marginBottom: '6px' }}>
+            <div className="mono" style={{ fontSize: '12px', marginBottom: verification.limitationNotice ? '6px' : 0 }}>
               First mismatch: seq #{verification.firstMismatchSeq} ({verification.firstMismatchEventId}) · Expected:{' '}
               {verification.expectedHash?.slice(0, 16)}… · Actual: {verification.actualHash?.slice(0, 16)}…
             </div>
@@ -211,7 +221,7 @@ export default function AuditLogs({ session }) {
               ),
             },
             { key: 'resource', header: 'Resource', render: (e) => <span className="mono">{e.resource}</span> },
-            { key: 'detail', header: 'Detail' },
+            { key: 'detail', header: 'Detail', render: (e) => <span className="audit-detail-cell">{e.detail}</span> },
             {
               key: 'currentHash',
               header: 'Current Hash',

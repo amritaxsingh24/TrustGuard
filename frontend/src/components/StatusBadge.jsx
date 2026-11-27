@@ -61,12 +61,12 @@ const VARIANT_TO_TONE = {
   pink: 'amber',
 };
 
-/* Small truck / package icon for delivered */
-function DeliveredIcon() {
+/* Security node / verified identity icon for active/online/delivered */
+function ActiveNodeIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 17H3V7h11v10H8m-3 0a2 2 0 104 0m6-5h3l2 3v3h-5m0-6V9a2 2 0 00-2-2h-1" />
-      <circle cx="17" cy="17" r="2" />
+      <path d="M12 2l7 3.5V11c0 5-3.3 9.3-7 11-3.7-1.7-7-6-7-11V5.5L12 2z" />
+      <path d="M9 12.2l2 2 4-4" />
     </svg>
   );
 }
@@ -124,7 +124,8 @@ function InfoIcon() {
 
 function StatusIcon({ tone, normalized }) {
   // Use context-aware icons
-  if (normalized === 'DELIVERED' || normalized === 'ACTIVE' || normalized === 'ONLINE') return <DeliveredIcon />;
+  if (normalized === 'ACTIVE' || normalized === 'ONLINE') return <ActiveNodeIcon />;
+  if (normalized === 'DELIVERED') return <CheckIcon />;
   if (normalized === 'SHIPPED') return <ShippedIcon />;
   if (normalized === 'PENDING' || normalized === 'PENDING_DELIVERY') return <PendingIcon />;
   if (normalized === 'CANCELLED' || normalized === 'CANCEL' || normalized === 'REVOKED') return <CancelledIcon />;
@@ -136,11 +137,11 @@ function StatusIcon({ tone, normalized }) {
 
 export function DotStatus({ label, tone = 'green' }) {
   const colors = {
-    green: '#16a34a',
-    amber: '#d97706',
-    red: '#dc2626',
-    blue: '#2563eb',
-    dark: '#374151',
+    green: 'var(--status-green-text)',
+    amber: 'var(--status-amber-text)',
+    red: 'var(--status-red-text)',
+    blue: 'var(--status-blue-text)',
+    dark: 'var(--status-dark-text)',
   };
   const c = colors[tone] || colors.dark;
   return (

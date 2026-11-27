@@ -109,7 +109,12 @@ export default function Devices({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Device List</h2>
+        <div>
+          <h2 className="page-subheader-title">Device List</h2>
+          <p className="page-subheader-subtitle">
+            Hardware identity enrollment, public key fingerprints, and cluster-wide revocation enforcement.
+          </p>
+        </div>
         <div className="flex-row">
           <button
             type="button"
@@ -127,7 +132,7 @@ export default function Devices({ session }) {
       {error && <div className="banner banner-danger">{error}</div>}
       {notice && <div className="banner banner-success">{notice}</div>}
 
-      <div className="grid grid-4 section-gap">
+      <div className={`grid ${isAdmin ? 'grid-4' : 'grid-3'} section-gap`}>
         <StatCard
           label="Total Devices"
           value={devices.length}
@@ -169,7 +174,7 @@ export default function Devices({ session }) {
             </div>
           </div>
           <form onSubmit={handleEnrol}>
-            <div className="form-grid" style={{ marginBottom: '12px' }}>
+            <div className="form-grid" style={{ marginBottom: '16px' }}>
               <div className="field">
                 <label>Device Owner</label>
                 <select
@@ -234,10 +239,10 @@ export default function Devices({ session }) {
           rowKey={(d) => d.id}
           rows={visibleDevices}
           columns={[
-            { key: 'no', header: 'No.', render: (_, idx) => idx + 1 },
+            { key: 'no', header: 'No.', render: (_, idx) => <span className="mono">{idx + 1}</span> },
             { key: 'deviceUid', header: 'Device Id', render: (d) => <span className="mono">{d.deviceUid}</span> },
             { key: 'deviceName', header: 'Device', render: (d) => <strong>{d.deviceName}</strong> },
-            { key: 'ownerUsername', header: 'Owner', render: (d) => d.ownerUsername },
+            { key: 'ownerUsername', header: 'Owner', render: (d) => <strong>{d.ownerUsername}</strong> },
             {
               key: 'publicKeyFingerprint',
               header: 'Key Fingerprint',

@@ -11,18 +11,18 @@ export default function Timeline({ items }) {
       {items.map((item, idx) => (
         <div className="timeline-item" key={idx}>
           <div className="timeline-dot" />
-          <div style={{ flex: 1 }}>
-            <div className="flex-row" style={{ justifyContent: 'space-between' }}>
-              <div className="flex-row">
-                <strong style={{ fontSize: '13.5px' }}>{item.title}</strong>
+          <div className="timeline-content">
+            <div className="timeline-header">
+              <div className="timeline-title-group">
+                <strong className="timeline-title">{item.title}</strong>
                 {item.status && <StatusBadge status={item.status} />}
               </div>
-              <span className="mono" style={{ color: 'var(--text-muted)' }}>
+              <span className="mono timeline-time">
                 {item.timestamp ? formatUtcIso(item.timestamp) : ''}
               </span>
             </div>
             {item.detail && (
-              <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+              <div className="timeline-detail">
                 {item.detail}
               </div>
             )}

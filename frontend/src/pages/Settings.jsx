@@ -51,7 +51,12 @@ export default function Settings({ session, onOpenLogin }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Directory &amp; Cluster Settings</h2>
+        <div>
+          <h2 className="page-subheader-title">Directory &amp; Cluster Settings</h2>
+          <p className="page-subheader-subtitle">
+            Identity directory, active security enforcement policies, and cluster node synchronization.
+          </p>
+        </div>
         <div className="flex-row">
           <button type="button" className="btn btn-primary" onClick={onOpenLogin}>
             Switch Account
@@ -64,7 +69,7 @@ export default function Settings({ session, onOpenLogin }) {
 
       {error && <div className="banner banner-danger">{error}</div>}
 
-      <div className="grid grid-4 section-gap">
+      <div className={`grid ${isAdmin ? 'grid-4' : 'grid-1'} section-gap`}>
         <StatCard
           label="User Accounts"
           value={users.length}
@@ -143,53 +148,67 @@ export default function Settings({ session, onOpenLogin }) {
               </p>
             </div>
           </div>
-          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13.5px', lineHeight: 1.75, color: 'var(--text-secondary)' }}>
-            <li>
-              <strong>Device Trust &amp; Revocation:</strong> Revoked devices are immediately blocked across all cluster nodes while unaffected peers retain access.
-            </li>
-            <li>
-              <strong>Key Rotation Quorum:</strong> Rotated keys require acknowledgement from every active node prior to commit and enforce explicit retirement cutoffs.
-            </li>
-            <li>
-              <strong>Protected Messaging:</strong> Messages bind intended recipient metadata, verify signatures and integrity before decryption, block duplicate IDs, and erase ephemeral keys on receipt.
-            </li>
-            <li>
-              <strong>Audit &amp; Backup Integrity:</strong> Audit logs are hash-chained from genesis with mismatch detection, and snapshot restores verify cryptographic checksums first.
-            </li>
-          </ul>
+          <div className="policy-list">
+            <div className="policy-row">
+              <div className="policy-title">Device Trust &amp; Revocation</div>
+              <div className="policy-desc">
+                Revoked devices are immediately blocked across all cluster nodes while unaffected peers retain access.
+              </div>
+            </div>
+            <div className="policy-row">
+              <div className="policy-title">Key Rotation Quorum</div>
+              <div className="policy-desc">
+                Rotated keys require acknowledgement from every active node prior to commit and enforce explicit retirement cutoffs.
+              </div>
+            </div>
+            <div className="policy-row">
+              <div className="policy-title">Protected Messaging</div>
+              <div className="policy-desc">
+                Messages bind intended recipient metadata, verify signatures and integrity before decryption, block duplicate IDs, and erase ephemeral keys on receipt.
+              </div>
+            </div>
+            <div className="policy-row">
+              <div className="policy-title">Audit &amp; Backup Integrity</div>
+              <div className="policy-desc">
+                Audit logs are hash-chained from genesis with mismatch detection, and snapshot restores verify cryptographic checksums first.
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Cluster Nodes ({nodes.length})</h2>
-            <p className="card-subtitle">Key version and revocation synchronization status across all cluster nodes.</p>
+      {isAdmin && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Cluster Nodes ({nodes.length})</h2>
+              <p className="card-subtitle">Key version and revocation synchronization status across all cluster nodes.</p>
+            </div>
           </div>
+          <DataTable
+            searchable
+            searchPlaceholder="Search nodes or regions..."
+            rowKey={(n) => n.nodeCode}
+            rows={nodes}
+            columns={[
+              { key: 'nodeCode', header: 'Node Code', render: (n) => <span className="mono">{n.nodeCode}</span> },
+              { key: 'nodeName', header: 'Name' },
+              { key: 'region', header: 'Region' },
+              {
+                key: 'currentKeyVersion',
+                header: 'Key Version',
+                render: (n) => <DotStatus label={`v${n.currentKeyVersion}`} tone="green" />,
+              },
+              {
+                key: 'currentRevocationVersion',
+                header: 'Revocation Ver',
+                render: (n) => <DotStatus label={`v${n.currentRevocationVersion}`} tone="dark" />,
+              },
+              { key: 'status', header: 'Status', render: (n) => <StatusBadge status={n.status} /> },
+            ]}
+          />
         </div>
-        <DataTable
-          searchable
-          searchPlaceholder="Search nodes or regions..."
-          rowKey={(n) => n.nodeCode}
-          rows={nodes}
-          columns={[
-            { key: 'nodeCode', header: 'Node Code', render: (n) => <span className="mono">{n.nodeCode}</span> },
-            { key: 'nodeName', header: 'Name' },
-            { key: 'region', header: 'Region' },
-            {
-              key: 'currentKeyVersion',
-              header: 'Key Version',
-              render: (n) => <DotStatus label={`v${n.currentKeyVersion}`} tone="green" />,
-            },
-            {
-              key: 'currentRevocationVersion',
-              header: 'Revocation Ver',
-              render: (n) => <DotStatus label={`v${n.currentRevocationVersion}`} tone="dark" />,
-            },
-            { key: 'status', header: 'Status', render: (n) => <StatusBadge status={n.status} /> },
-          ]}
-        />
-      </div>
+      )}
     </div>
   );
 }

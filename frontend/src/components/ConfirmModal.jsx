@@ -14,11 +14,11 @@ export default function ConfirmModal({
   if (!open) return null;
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
-      <div className="modal-card">
-        <h3 style={{ margin: '0 0 8px', fontSize: '16px' }}>{title}</h3>
-        <p style={{ margin: '0 0 14px', fontSize: '13.5px', color: 'var(--text-secondary)' }}>{message}</p>
-        {children && <div style={{ marginBottom: '14px' }}>{children}</div>}
-        <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+      <div className={`modal-card confirm-modal-card${danger ? ' confirm-modal-danger' : ''}`}>
+        <h3 className="confirm-modal-title">{title}</h3>
+        <p className="confirm-modal-message">{message}</p>
+        {children && <div className="confirm-modal-body">{children}</div>}
+        <div className="confirm-modal-actions">
           <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </button>

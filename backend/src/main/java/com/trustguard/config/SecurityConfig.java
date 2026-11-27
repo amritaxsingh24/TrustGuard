@@ -2,9 +2,11 @@ package com.trustguard.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trustguard.exception.ApiErrorResponse;
+import com.trustguard.recovery.StartupRecoveryGateFilter;
 import com.trustguard.security.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -28,6 +30,7 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
 
 import java.time.Instant;
 import java.util.Arrays;
@@ -38,15 +41,18 @@ import java.util.List;
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final StartupRecoveryGateFilter startupRecoveryGateFilter;
     private final ObjectMapper objectMapper;
     private final String allowedOrigins;
 
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter,
+            StartupRecoveryGateFilter startupRecoveryGateFilter,
             ObjectMapper objectMapper,
             @Value("${trustguard.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}") String allowedOrigins
     ) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.startupRecoveryGateFilter = startupRecoveryGateFilter;
         this.objectMapper = objectMapper;
         this.allowedOrigins = allowedOrigins;
     }
@@ -92,7 +98,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/auth/login", "/api/v1/health").permitAll()
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(startupRecoveryGateFilter, CorsFilter.class);
 
         return http.build();
     }
@@ -121,5 +128,14 @@ public class SecurityConfig {
     @Bean
     public AuthenticationManager authenticationManager(AuthenticationConfiguration config) throws Exception {
         return config.getAuthenticationManager();
+    }
+
+    @Bean
+    public FilterRegistrationBean<StartupRecoveryGateFilter> startupRecoveryGateFilterRegistration(
+            StartupRecoveryGateFilter filter
+    ) {
+        FilterRegistrationBean<StartupRecoveryGateFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
     }
 }

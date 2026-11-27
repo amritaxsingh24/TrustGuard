@@ -141,7 +141,12 @@ export default function Messaging({ session }) {
   return (
     <div>
       <div className="page-subheader">
-        <h2 className="page-subheader-title">Secure Messaging</h2>
+        <div>
+          <h2 className="page-subheader-title">Secure Messaging</h2>
+          <p className="page-subheader-subtitle">
+            End-to-end encrypted device messaging, forward-secrecy key erasure, and transport session verification.
+          </p>
+        </div>
         <div className="flex-row">
           {isAdmin && (
             <button type="button" className="btn btn-primary" disabled={busy} onClick={handleRunSuite}>
@@ -197,7 +202,7 @@ export default function Messaging({ session }) {
         />
       </div>
 
-      <div className="grid grid-2 section-gap">
+      <div className="grid grid-2 messaging-workspace-grid section-gap">
         <div className="card">
           <div className="card-header">
             <div>
@@ -209,7 +214,7 @@ export default function Messaging({ session }) {
           </div>
 
           <form onSubmit={handleSend}>
-            <div className="form-grid" style={{ marginBottom: '12px' }}>
+            <div className="form-grid" style={{ marginBottom: '14px' }}>
               <div className="field">
                 <label>Sender</label>
                 <input value={session?.username || ''} disabled />
@@ -225,11 +230,11 @@ export default function Messaging({ session }) {
                 </select>
               </div>
             </div>
-            <div className="field" style={{ marginBottom: '12px' }}>
+            <div className="field" style={{ marginBottom: '14px' }}>
               <label>Message Plaintext</label>
               <textarea rows="2" value={plaintext} onChange={(e) => setPlaintext(e.target.value)} required />
             </div>
-            <div className="flex-row" style={{ marginBottom: '14px', fontSize: '12.5px' }}>
+            <div className="messaging-tamper-row">
               <label className="flex-row">
                 <input
                   type="checkbox"

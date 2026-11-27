@@ -8,22 +8,16 @@ export default function StatCard({ label, value, meta, delta, deltaTone = 'up' }
     <div className="kpi-card">
       <div className="kpi-top">
         <span className="kpi-title">{label}</span>
-        <button
-          type="button"
+        <span
+          aria-hidden="true"
           style={{
-            border: 'none',
-            background: 'transparent',
-            color: '#d1d5db',
-            fontWeight: 700,
-            fontSize: '16px',
-            cursor: 'pointer',
-            padding: '0 2px',
-            lineHeight: 1,
+            width: '8px',
+            height: '8px',
+            borderRadius: '50%',
+            background: deltaTone === 'down' ? '#9e2a2b' : deltaTone === 'neutral' ? '#92702f' : '#24452f',
+            opacity: 0.75,
           }}
-          aria-label="More options"
-        >
-          ⋮
-        </button>
+        />
       </div>
       <div className="kpi-value-row">
         <span className="kpi-value">{value}</span>
